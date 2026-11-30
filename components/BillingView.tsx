@@ -25,9 +25,45 @@ import {
   ArrowUpDown,
   ChevronUp,
   ChevronDown,
-  Trash2
+  Trash2,
+  FileText,
+  Eye,
+  Printer,
+  ExternalLink,
+  Sparkles,
+  Send,
+  Banknote,
+  Landmark
 } from 'lucide-react';
 import { Invoice, Tenant, Notification } from '../types';
+import CsvExportModal, { ExportDatasetType } from './CsvExportModal';
+import { SevenRocksLogo } from './SevenRocksLogo';
+import { OFFICIAL_COMPANY_DETAILS } from './DocumentGeneratorView';
+
+export function getInvoiceDisplayNumber(inv: Invoice): string {
+  if (inv.invoiceNumber) return inv.invoiceNumber;
+  if (inv.notes) {
+    const invMatch = inv.notes.match(/Invoice No:\s*([^\s|;]+)/i);
+    if (invMatch) return invMatch[1].trim();
+  }
+  if (inv.description) {
+    const descMatch = inv.description.match(/Invoice\s+(SR\w+|INV-\w+)/i);
+    if (descMatch) return descMatch[1].trim();
+  }
+  if (inv.id && (inv.id.startsWith('SR') || inv.id.startsWith('INV-') || inv.id.startsWith('RNT-'))) {
+    return inv.id;
+  }
+  return formatId(inv.id);
+}
+
+export function isGeneratedInvoice(inv: Invoice): boolean {
+  if (inv.isGenerated) return true;
+  if (inv.invoiceNumber?.startsWith('SR')) return true;
+  if (inv.type === 'Standard Invoice') return true;
+  if (inv.notes && inv.notes.includes('Invoice No: SR')) return true;
+  if (inv.id?.startsWith('SR')) return true;
+  return false;
+}
 
 export type SortColumn = 'tenantName' | 'date' | 'vatAmount' | 'totalAmount' | 'status';
 
@@ -40,8 +76,9 @@ interface BillingViewProps {
   invoices: Invoice[];
   tenants: Tenant[];
   searchTerm: string;
-  onUpdateInvoiceStatus: (id: string, status: 'Paid' | 'Pending' | 'Overdue', paymentMethod?: string, paymentChannel?: 'Online' | 'Desk', notes?: string) => void;
+  onUpdateInvoiceStatus: (id: string, status: 'Paid' | 'Pending' | 'Overdue' | 'Desk Payment Requested', paymentMethod?: string, paymentChannel?: 'Online' | 'Desk', notes?: string) => void;
   onAddInvoice: (invoice: Invoice) => void;
+  onSendInvoiceToTenant?: (invoiceId: string, email?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   onAddActivity: (type: 'tenant' | 'billing' | 'addon' | 'ticket' | 'notification', action: string, details: string) => void;
   onAddNotification?: (newNtf: Notification) => void;
 }
@@ -52,6 +89,7 @@ export default function BillingView({
   searchTerm, 
   onUpdateInvoiceStatus,
   onAddInvoice,
+  onSendInvoiceToTenant,
   onAddActivity,
   onAddNotification
 }: BillingViewProps) {
@@ -63,15 +101,61 @@ export default function BillingView({
     { column: 'date', direction: 'desc' }
   ]);
   const [showSortManager, setShowSortManager] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportModalDataset, setExportModalDataset] = useState<ExportDatasetType>('invoices');
+  const [isSendingInvoiceEmail, setIsSendingInvoiceEmail] = useState(false);
+
+  const handleSendInvoice = async (inv: Invoice) => {
+    const tenant = tenants.find(t => t.id === inv.tenantId || t.name === inv.tenantName);
+    const email = tenant?.email;
+    const invDisplay = getInvoiceDisplayNumber(inv);
+
+    setIsSendingInvoiceEmail(true);
+    try {
+      if (onSendInvoiceToTenant) {
+        const res = await onSendInvoiceToTenant(inv.id, email);
+        if (res.success) {
+          showToast(`Invoice ${invDisplay} successfully dispatched to resident ${inv.tenantName}!`);
+        } else {
+          showToast(`Failed to dispatch invoice: ${res.error || 'Unknown error'}`);
+        }
+      } else {
+        const res = await fetch(`/api/invoices/${encodeURIComponent(inv.id)}/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipientEmail: email }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showToast(`Invoice ${invDisplay} successfully dispatched to resident ${inv.tenantName}!`);
+        } else {
+          showToast(`Failed to dispatch invoice: ${data.error || 'Unknown error'}`);
+        }
+      }
+    } catch (err: any) {
+      showToast(`Error dispatching invoice: ${err.message || 'Network error'}`);
+    } finally {
+      setIsSendingInvoiceEmail(false);
+    }
+  };
 
   // Custom manual invoice form state
   const [showAddInvoiceModal, setShowAddInvoiceModal] = useState(false);
-  const [formTenantId, setFormTenantId] = useState(tenants[0]?.id || '');
+  const [formTenantId, setFormTenantId] = useState(tenants[0]?.id || 'none');
   const [formAddonTotal, setFormAddonTotal] = useState(0);
   const [formRentAmount, setFormRentAmount] = useState(1200);
   const [formDepositAmount, setFormDepositAmount] = useState(0);
   const [formAdminFee, setFormAdminFee] = useState(0);
   const [formVatAmount, setFormVatAmount] = useState(0);
+  const [manualTenantName, setManualTenantName] = useState('');
+  const [manualRoomNumber, setManualRoomNumber] = useState('');
+  const [manualBuilding, setManualBuilding] = useState('Seven Rocks');
+  const [manualCustomInvoiceNo, setManualCustomInvoiceNo] = useState('');
+  const [manualDueDate, setManualDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 10);
+    return d.toISOString().split('T')[0];
+  });
 
   // Third-party Invoice upload form states
   const [showUploadInvoiceModal, setShowUploadInvoiceModal] = useState(false);
@@ -80,15 +164,20 @@ export default function BillingView({
   const [uploadTenantId, setUploadTenantId] = useState(tenants[0]?.id || '');
   const [uploadedFileName, setUploadedFileName] = useState('');
 
-  // Desk Settlement log state
+  // Desk Settlement state
   const [deskSearchTerm, setDeskSearchTerm] = useState('');
-  const [deskFilterMethod, setDeskFilterMethod] = useState<'All' | 'Terminal' | 'Cash' | 'Manual'>('All');
-  const [showQuickDeskModal, setShowQuickDeskModal] = useState(false);
-  const [quickDeskInvoiceId, setQuickDeskInvoiceId] = useState('');
-  const [quickDeskMethod, setQuickDeskMethod] = useState('Desk Terminal (Cash/Card)');
-  const [quickDeskNotes, setQuickDeskNotes] = useState('');
+  const [deskFilterMethod, setDeskFilterMethod] = useState<'All' | 'Cash' | 'Card (POS Terminal)' | 'Bank Transfer'>('All');
+  const [showDeskSettlementModal, setShowDeskSettlementModal] = useState(false);
+  const [settlementInvoiceId, setSettlementInvoiceId] = useState('');
+  const [settlementMethod, setSettlementMethod] = useState<'Cash' | 'Card (POS Terminal)' | 'Bank Transfer'>('Cash');
+  const [settlementNotes, setSettlementNotes] = useState('');
 
   const selectedInvoice = invoices.find(inv => inv.id === selectedInvoiceId);
+
+  // Full-fidelity Invoice Preview / Print Modal state for generated invoices
+  const [showInvoicePdfModal, setShowInvoicePdfModal] = useState(false);
+  const [previewingInvoice, setPreviewingInvoice] = useState<Invoice | null>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   // Recurring background check states
   const [lastCheckTime, setLastCheckTime] = useState<string>('');
@@ -208,15 +297,34 @@ export default function BillingView({
     showToast(`All reminders (${pendingNearing.length}) dispatched successfully to respective tenants.`);
   };
 
-  // Filter list
+  // Filter list with support for generated invoice numbers, notes, and Generated tab filter
   const filteredInvoicesUnsorted = invoices.filter(inv => {
-    const matchesSearch = inv.tenantName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          inv.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          inv.roomNumber.toLowerCase().includes(searchTerm.toLowerCase());
+    const searchLower = searchTerm.toLowerCase();
+    const displayNum = getInvoiceDisplayNumber(inv).toLowerCase();
+    const rawId = (inv.id || '').toLowerCase();
+    const tenantName = (inv.tenantName || '').toLowerCase();
+    const room = (inv.roomNumber || '').toLowerCase();
+    const building = (inv.building || '').toLowerCase();
+    const notes = (inv.notes || '').toLowerCase();
+    const description = (inv.description || '').toLowerCase();
+    const type = (inv.type || '').toLowerCase();
+
+    const matchesSearch = !searchTerm ||
+                          displayNum.includes(searchLower) ||
+                          rawId.includes(searchLower) ||
+                          tenantName.includes(searchLower) ||
+                          room.includes(searchLower) ||
+                          building.includes(searchLower) ||
+                          notes.includes(searchLower) ||
+                          description.includes(searchLower) ||
+                          type.includes(searchLower);
     
-    if (filterPaymentStatus === 'All') return matchesSearch;
-    if (filterPaymentStatus === 'Desk Requested') return matchesSearch && inv.status === 'Desk Payment Requested';
-    return matchesSearch && inv.status === filterPaymentStatus;
+    if (!matchesSearch) return false;
+
+    if (filterPaymentStatus === 'All') return true;
+    if (filterPaymentStatus === 'Generated') return isGeneratedInvoice(inv);
+    if (filterPaymentStatus === 'Desk Requested') return inv.status === 'Desk Payment Requested';
+    return inv.status === filterPaymentStatus;
   });
 
   const filteredInvoices = [...filteredInvoicesUnsorted].sort((a, b) => {
@@ -286,9 +394,9 @@ export default function BillingView({
     if (!matchesSearch) return false;
 
     if (deskFilterMethod === 'All') return true;
-    if (deskFilterMethod === 'Terminal') return inv.paymentMethod?.toLowerCase().includes('terminal') || inv.paymentMethod?.toLowerCase().includes('card');
     if (deskFilterMethod === 'Cash') return inv.paymentMethod?.toLowerCase().includes('cash');
-    if (deskFilterMethod === 'Manual') return !inv.paymentMethod?.toLowerCase().includes('terminal') && !inv.paymentMethod?.toLowerCase().includes('cash');
+    if (deskFilterMethod === 'Card (POS Terminal)') return inv.paymentMethod?.toLowerCase().includes('card') || inv.paymentMethod?.toLowerCase().includes('terminal') || inv.paymentMethod?.toLowerCase().includes('pos');
+    if (deskFilterMethod === 'Bank Transfer') return inv.paymentMethod?.toLowerCase().includes('bank') || inv.paymentMethod?.toLowerCase().includes('wire') || inv.paymentMethod?.toLowerCase().includes('transfer');
     return true;
   });
 
@@ -325,40 +433,187 @@ export default function BillingView({
     );
   };
 
-  const handleQuickDeskSubmit = (e: FormEvent) => {
+  const openDeskSettlementModal = (invoiceId?: string, defaultNotes?: string) => {
+    setSettlementInvoiceId(invoiceId || '');
+    setSettlementMethod('Cash');
+    setSettlementNotes(defaultNotes || '');
+    setShowDeskSettlementModal(true);
+  };
+
+  const handleDeskSettlementSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!quickDeskInvoiceId) {
+    if (!settlementInvoiceId) {
       showToast('Please select a pending invoice to settle at desk.', 'error');
       return;
     }
-    handleRecordPayment(quickDeskInvoiceId, quickDeskMethod, 'Desk', quickDeskNotes.trim() || undefined);
-    setShowQuickDeskModal(false);
-    setQuickDeskInvoiceId('');
-    setQuickDeskNotes('');
+    const targetInv = invoices.find(inv => inv.id === settlementInvoiceId);
+    handleRecordPayment(settlementInvoiceId, settlementMethod, 'Desk', settlementNotes.trim() || undefined);
+    setShowDeskSettlementModal(false);
+    showToast(`Invoice ${targetInv ? getInvoiceDisplayNumber(targetInv) : settlementInvoiceId} settled via ${settlementMethod} at desk.`, 'success');
+    setSettlementInvoiceId('');
+    setSettlementNotes('');
+  };
+
+  // Full-fidelity PDF download of generated invoice
+  const handleDownloadModalPdf = async () => {
+    if (!previewingInvoice) return;
+    const previewEl = document.getElementById('billing-invoice-printable-template');
+    if (!previewEl) return;
+
+    setIsDownloadingPdf(true);
+    try {
+      const clone = previewEl.cloneNode(true) as HTMLElement;
+      clone.style.width = '794px';
+      clone.style.maxWidth = '794px';
+      clone.style.boxSizing = 'border-box';
+      clone.style.padding = '28px 32px';
+      clone.style.margin = '0';
+      clone.style.borderRadius = '0';
+      clone.style.border = 'none';
+      clone.style.boxShadow = 'none';
+      clone.style.background = '#ffffff';
+
+      const tables = clone.querySelectorAll('table');
+      tables.forEach(t => {
+        (t as HTMLElement).style.width = '100%';
+        (t as HTMLElement).style.maxWidth = '100%';
+        (t as HTMLElement).style.tableLayout = 'fixed';
+      });
+
+      const container = document.createElement('div');
+      container.style.position = 'fixed';
+      container.style.top = '-9999px';
+      container.style.left = '0';
+      container.style.width = '794px';
+      container.style.zIndex = '-9999';
+      container.appendChild(clone);
+      document.body.appendChild(container);
+
+      try {
+        const html2canvas = (await import('html2canvas')).default;
+        const { jsPDF } = await import('jspdf');
+
+        const canvas = await html2canvas(clone, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          scrollY: 0,
+          scrollX: 0,
+          backgroundColor: '#ffffff',
+          windowWidth: 794
+        });
+
+        const pdf = new jsPDF({
+          unit: 'mm',
+          format: 'a4',
+          orientation: 'portrait'
+        });
+
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const pageHeight = pdf.internal.pageSize.getHeight();
+        const imgWidth = pageWidth;
+        const imgHeight = (canvas.height * imgWidth) / canvas.width;
+        const imgData = canvas.toDataURL('image/jpeg', 0.98);
+
+        if (imgHeight <= pageHeight) {
+          pdf.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight);
+        } else {
+          let heightLeft = imgHeight;
+          let position = 0;
+          pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
+          heightLeft -= pageHeight;
+          while (heightLeft > 0) {
+            position -= pageHeight;
+            pdf.addPage();
+            pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
+            heightLeft -= pageHeight;
+          }
+        }
+
+        const invNum = getInvoiceDisplayNumber(previewingInvoice);
+        pdf.save(`Invoice_${invNum}_${(previewingInvoice.tenantName || 'Resident').replace(/\s+/g, '_')}.pdf`);
+        showToast(`Invoice #${invNum} downloaded as PDF successfully!`);
+      } finally {
+        if (container.parentNode) {
+          document.body.removeChild(container);
+        }
+      }
+    } catch (err: any) {
+      console.error('PDF download error:', err);
+      showToast(`Failed to generate PDF: ${err.message || 'Error'}`);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handlePrintModalInvoice = () => {
+    const previewEl = document.getElementById('billing-invoice-printable-template');
+    if (!previewEl) return;
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      showToast('Popup blocker prevented print preview. Please allow popups.', 'error');
+      return;
+    }
+    printWindow.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>Invoice - ${previewingInvoice ? getInvoiceDisplayNumber(previewingInvoice) : ''}</title>
+          <style>
+            @page { size: A4 portrait; margin: 12mm; }
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 0; color: #0f172a; background: #fff; }
+            table { width: 100% !important; border-collapse: collapse; }
+            * { box-sizing: border-box; }
+          </style>
+        </head>
+        <body>
+          ${previewEl.innerHTML}
+          <script>
+            window.onload = function() {
+              window.focus();
+              window.print();
+              setTimeout(function() { window.close(); }, 500);
+            };
+          </script>
+        </body>
+      </html>
+    `);
+    printWindow.document.close();
   };
 
   // Submit manual invoice creation
   const handleCreateInvoice = (e: FormEvent) => {
     e.preventDefault();
     
-    const tenant = tenants.find(t => t.id === formTenantId);
-    if (!tenant) return;
+    const isManual = formTenantId === 'none' || formTenantId === '';
+    const tenant = isManual ? null : tenants.find(t => t.id === formTenantId);
+    if (!isManual && !tenant) return;
 
-    const extraSurcharge = tenant.hasExtraPerson ? 85.00 : 0;
+    const resolvedTenantName = isManual ? (manualTenantName.trim() || 'Manual Entry Resident') : tenant!.name;
+    const resolvedRoom = isManual ? (manualRoomNumber.trim() || 'Unassigned') : tenant!.roomNumber;
+    const resolvedBuilding = isManual ? (manualBuilding.trim() || 'Seven Rocks') : tenant!.building;
+    const extraSurcharge = (!isManual && tenant?.hasExtraPerson) ? 85.00 : 0;
     
     const subtotal = formRentAmount + extraSurcharge + Number(formAddonTotal) + Number(formDepositAmount) + Number(formAdminFee);
     const vatAmount = Number(formVatAmount) || 0;
     const vatRate = subtotal > 0 && vatAmount > 0 ? Number(((vatAmount / subtotal) * 100).toFixed(1)) : 0;
     const totalAmount = subtotal + vatAmount;
 
+    // Use custom invoice number if provided or generate an official SR number
+    const generatedInvNum = (isManual && manualCustomInvoiceNo.trim()) 
+      ? manualCustomInvoiceNo.trim() 
+      : `SR${new Date().getFullYear()}${Math.floor(10000 + Math.random() * 90000)}`;
+
     const newInvoice: Invoice = {
-      id: `INV-${Math.floor(5000 + Math.random() * 4000)}`,
-      tenantId: tenant.id,
-      tenantName: tenant.name,
-      roomNumber: tenant.roomNumber,
-      building: tenant.building,
+      id: generatedInvNum,
+      invoiceNumber: generatedInvNum,
+      isGenerated: true,
+      tenantId: tenant ? tenant.id : null,
+      tenantName: resolvedTenantName,
+      roomNumber: resolvedRoom,
+      building: resolvedBuilding,
       date: new Date().toISOString().split('T')[0],
-      dueDate: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], // 10 days due
+      dueDate: isManual && manualDueDate ? manualDueDate : new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       rentAmount: formRentAmount,
       extraPersonSurcharge: extraSurcharge,
       addOnTotal: Number(formAddonTotal),
@@ -368,18 +623,23 @@ export default function BillingView({
       vatRate,
       vatAmount,
       totalAmount,
-      status: 'Pending'
+      status: 'Pending',
+      type: 'Standard Invoice',
+      notes: `Invoice No: ${generatedInvNum} | Resident: ${resolvedTenantName} | Room: ${resolvedRoom} | Building: ${resolvedBuilding}`
     };
 
     onAddInvoice(newInvoice);
     onAddActivity(
       'billing',
       'Generated Manual Invoice',
-      `Invoice ${newInvoice.id} generated for ${tenant.name}. Total billed: €${totalAmount.toFixed(2)}${vatAmount > 0 ? ` (€${vatAmount.toFixed(2)} tax)` : ''}.`
+      `Invoice ${generatedInvNum} generated for ${resolvedTenantName} (${resolvedRoom}). Total billed: €${totalAmount.toFixed(2)}${vatAmount > 0 ? ` (€${vatAmount.toFixed(2)} tax)` : ''}.`
     );
 
     setShowAddInvoiceModal(false);
     setFormVatAmount(0);
+    setManualTenantName('');
+    setManualRoomNumber('');
+    setManualCustomInvoiceNo('');
   };
 
   const handleUploadInvoice = (e: FormEvent) => {
@@ -678,8 +938,9 @@ export default function BillingView({
           {/* Controls Bar */}
           <div className="bg-white p-4 rounded-2xl border border-brand-border flex flex-col xl:flex-row xl:items-center justify-between gap-4 flex-wrap">
             <div className="flex space-x-1.5 overflow-x-auto">
-              {['All', 'Desk Requested', 'Paid', 'Pending', 'Overdue'].map((status) => {
+              {['All', 'Generated', 'Desk Requested', 'Paid', 'Pending', 'Overdue'].map((status) => {
                 const deskCount = invoices.filter(i => i.status === 'Desk Payment Requested').length;
+                const genCount = invoices.filter(isGeneratedInvoice).length;
                 return (
                   <button
                     key={status}
@@ -691,6 +952,13 @@ export default function BillingView({
                     }`}
                   >
                     <span>{status}</span>
+                    {status === 'Generated' && genCount > 0 && (
+                      <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-bold ${
+                        filterPaymentStatus === status ? 'bg-white text-brand-primary' : 'bg-purple-100 text-purple-800'
+                      }`}>
+                        {genCount}
+                      </span>
+                    )}
                     {status === 'Desk Requested' && deskCount > 0 && (
                       <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-bold ${
                         filterPaymentStatus === status ? 'bg-white text-brand-primary' : 'bg-amber-200 text-amber-900'
@@ -704,6 +972,15 @@ export default function BillingView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/dashboard/documents"
+                className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
+                title="Create official invoices in Document Generator"
+              >
+                <FileText className="h-3.5 w-3.5 text-brand-primary" />
+                <span>Document Generator</span>
+              </a>
+
               <button 
                 onClick={() => setShowSortManager(!showSortManager)}
                 className={`px-4 py-2 border rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
@@ -718,12 +995,15 @@ export default function BillingView({
               </button>
 
               <button 
-                onClick={handleDownloadCSV}
+                onClick={() => {
+                  setExportModalDataset('invoices');
+                  setShowExportModal(true);
+                }}
                 className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
-                title="Export current filtered list to CSV"
+                title="Export financial report with timeline filter (Monthly, Custom, All-Time)"
               >
-                <Download className="h-3.5 w-3.5" />
-                <span>Download Financial Report</span>
+                <Download className="h-3.5 w-3.5 text-natural-orange" />
+                <span>Export Financial CSV</span>
               </button>
 
               <button 
@@ -951,7 +1231,23 @@ export default function BillingView({
                               <Receipt className="h-4 w-4" />
                             </div>
                             <div>
-                              <p className="font-bold text-brand-dark font-mono">{formatId(inv.id)}</p>
+                              <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
+                                <p className="font-bold text-brand-dark font-mono">{getInvoiceDisplayNumber(inv)}</p>
+                                {isGeneratedInvoice(inv) && (
+                                  <span className="px-1.5 py-0.2 rounded text-[8.5px] font-extrabold uppercase tracking-wide bg-purple-50 text-purple-700 border border-purple-200" title="Generated via Document Generator">
+                                    Generated
+                                  </span>
+                                )}
+                                {inv.sentToTenant ? (
+                                  <span className="px-1.5 py-0.2 rounded text-[8.5px] font-extrabold uppercase tracking-wide bg-emerald-50 text-emerald-800 border border-emerald-200" title={`Sent to tenant on ${inv.sentToTenantAt || 'Yes'}`}>
+                                    Sent
+                                  </span>
+                                ) : (
+                                  <span className="px-1.5 py-0.2 rounded text-[8.5px] font-extrabold uppercase tracking-wide bg-slate-100 text-slate-600 border border-slate-200" title="Not yet dispatched to tenant">
+                                    Not Sent
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-[10px] text-brand-stone">{inv.tenantName} ({inv.roomNumber})</p>
                             </div>
                           </div>
@@ -988,6 +1284,34 @@ export default function BillingView({
                         </td>
                         <td className="px-6 py-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreviewingInvoice(inv);
+                                setShowInvoicePdfModal(true);
+                              }}
+                              title="View / Download Official Invoice PDF"
+                              className="p-1.5 text-brand-stone hover:text-brand-primary hover:bg-brand-surface rounded-lg border border-transparent hover:border-brand-border transition-colors cursor-pointer"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSendingInvoiceEmail}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSendInvoice(inv);
+                              }}
+                              title={inv.sentToTenant ? `Dispatched to tenant on ${inv.sentToTenantAt || 'Yes'}. Click to re-send.` : "Send Invoice to Tenant"}
+                              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                inv.sentToTenant
+                                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                                  : 'text-brand-stone hover:text-brand-primary hover:bg-brand-surface border-transparent hover:border-brand-border'
+                              }`}
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                            </button>
                             {inv.status !== 'Paid' && onAddNotification && (
                               <button
                                 type="button"
@@ -1047,7 +1371,7 @@ export default function BillingView({
               <div className="flex items-center space-x-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowQuickDeskModal(true)}
+                  onClick={() => openDeskSettlementModal()}
                   className="px-3 py-1.5 bg-brand-primary hover:bg-[#4E4E37] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer shadow-brand flex items-center space-x-1.5"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -1055,9 +1379,12 @@ export default function BillingView({
                 </button>
                 <button
                   type="button"
-                  onClick={handleExportDeskLog}
+                  onClick={() => {
+                    setExportModalDataset('desk_settlement');
+                    setShowExportModal(true);
+                  }}
                   className="px-3 py-1.5 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-secondary text-xs font-bold rounded-xl transition-colors cursor-pointer flex items-center space-x-1.5"
-                  title="Export Desk Settlement Log to CSV"
+                  title="Export Desk Settlement Log with timeline filter to CSV"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
                   <span>Export CSV</span>
@@ -1116,30 +1443,33 @@ export default function BillingView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDeskFilterMethod('Terminal')}
-                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer ${
-                    deskFilterMethod === 'Terminal' ? 'bg-brand-primary text-white' : 'text-brand-secondary hover:text-brand-dark'
-                  }`}
-                >
-                  Terminal / Card
-                </button>
-                <button
-                  type="button"
                   onClick={() => setDeskFilterMethod('Cash')}
-                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer ${
-                    deskFilterMethod === 'Cash' ? 'bg-brand-primary text-white' : 'text-brand-secondary hover:text-brand-dark'
+                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-1 ${
+                    deskFilterMethod === 'Cash' ? 'bg-emerald-700 text-white shadow-xs' : 'text-brand-secondary hover:text-brand-dark'
                   }`}
                 >
-                  Cash
+                  <Banknote className="h-3 w-3" />
+                  <span>Cash</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDeskFilterMethod('Manual')}
-                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer ${
-                    deskFilterMethod === 'Manual' ? 'bg-brand-primary text-white' : 'text-brand-secondary hover:text-brand-dark'
+                  onClick={() => setDeskFilterMethod('Card (POS Terminal)')}
+                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-1 ${
+                    deskFilterMethod === 'Card (POS Terminal)' ? 'bg-blue-700 text-white shadow-xs' : 'text-brand-secondary hover:text-brand-dark'
                   }`}
                 >
-                  Manual Log
+                  <CreditCard className="h-3 w-3" />
+                  <span>Card (POS Terminal)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeskFilterMethod('Bank Transfer')}
+                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-1 ${
+                    deskFilterMethod === 'Bank Transfer' ? 'bg-purple-700 text-white shadow-xs' : 'text-brand-secondary hover:text-brand-dark'
+                  }`}
+                >
+                  <Landmark className="h-3 w-3" />
+                  <span>Bank Transfer</span>
                 </button>
               </div>
             </div>
@@ -1153,7 +1483,7 @@ export default function BillingView({
                   <p className="text-[10px] text-brand-stone">Record a desk payment or adjust your search filter</p>
                   <button
                     type="button"
-                    onClick={() => setShowQuickDeskModal(true)}
+                    onClick={() => openDeskSettlementModal()}
                     className="mt-2 inline-flex items-center space-x-1 px-3 py-1.5 bg-brand-primary text-white text-[10.5px] font-bold rounded-lg cursor-pointer"
                   >
                     <Plus className="h-3 w-3" />
@@ -1175,10 +1505,44 @@ export default function BillingView({
                       </div>
                       <div className="space-y-0.5">
                         <div className="flex items-center space-x-2">
-                          <span className="font-bold text-brand-dark text-xs">{formatId(pLog.id)}</span>
-                          <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 text-[9px] font-extrabold rounded">
-                            {pLog.paymentMethod || 'Desk Terminal'}
-                          </span>
+                          <span className="font-bold text-brand-dark text-xs">{getInvoiceDisplayNumber(pLog)}</span>
+                          {isGeneratedInvoice(pLog) && (
+                            <span className="px-1.5 py-0.2 rounded text-[8.5px] font-extrabold uppercase tracking-wide bg-purple-50 text-purple-700 border border-purple-200">
+                              Generated
+                            </span>
+                          )}
+                          {(() => {
+                            const pm = (pLog.paymentMethod || '').toLowerCase();
+                            if (pm.includes('cash')) {
+                              return (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-300 text-[9px] font-extrabold rounded">
+                                  <Banknote className="h-2.5 w-2.5 text-emerald-700" />
+                                  <span>Cash</span>
+                                </span>
+                              );
+                            }
+                            if (pm.includes('card') || pm.includes('terminal') || pm.includes('pos')) {
+                              return (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-300 text-[9px] font-extrabold rounded">
+                                  <CreditCard className="h-2.5 w-2.5 text-blue-700" />
+                                  <span>Card (POS Terminal)</span>
+                                </span>
+                              );
+                            }
+                            if (pm.includes('bank') || pm.includes('wire') || pm.includes('transfer')) {
+                              return (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-50 text-purple-800 border border-purple-300 text-[9px] font-extrabold rounded">
+                                  <Landmark className="h-2.5 w-2.5 text-purple-700" />
+                                  <span>Bank Transfer</span>
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="px-2 py-0.5 bg-slate-100 text-slate-800 border border-slate-300 text-[9px] font-extrabold rounded">
+                                {pLog.paymentMethod || 'Desk Settlement'}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <p className="text-[11px] text-brand-secondary font-medium">
                           {pLog.tenantName} • <span className="font-semibold text-brand-dark">{pLog.roomNumber}</span> ({pLog.building || 'Main Building'})
@@ -1189,7 +1553,7 @@ export default function BillingView({
                         </p>
                         {pLog.notes && (
                           <div className="text-[10px] text-brand-dark bg-amber-50/80 border border-amber-200/80 px-2 py-0.5 rounded-md inline-block font-medium mt-1">
-                            <span className="font-bold text-amber-900">Note:</span> {pLog.notes}
+                            <span className="font-bold text-amber-900">Paper Trail:</span> {pLog.notes}
                           </div>
                         )}
                       </div>
@@ -1198,9 +1562,24 @@ export default function BillingView({
                     <div className="text-right sm:self-center shrink-0 border-t sm:border-t-0 border-brand-border/60 pt-2 sm:pt-0">
                       <span className="font-bold font-mono text-brand-primary text-sm block">+€{(pLog.totalAmount ?? 0).toFixed(2)}</span>
                       <span className="block text-[10px] text-brand-stone font-mono">{pLog.paymentDate || pLog.date}</span>
-                      <span className="text-[9.5px] text-brand-primary font-bold hover:underline inline-block mt-0.5">
-                        Inspect Breakdown &rarr;
-                      </span>
+                      <div className="flex items-center justify-end space-x-2 mt-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreviewingInvoice(pLog);
+                            setShowInvoicePdfModal(true);
+                          }}
+                          className="text-[9.5px] text-brand-primary hover:underline font-bold flex items-center space-x-1 cursor-pointer"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>View PDF</span>
+                        </button>
+                        <span className="text-brand-stone/40">•</span>
+                        <span className="text-[9.5px] text-brand-secondary font-bold hover:underline inline-block">
+                          Breakdown &rarr;
+                        </span>
+                      </div>
                     </div>
                   </div>
                 ))
@@ -1218,7 +1597,14 @@ export default function BillingView({
               {/* Receipt Header */}
               <div className="border-b border-brand-border pb-4 space-y-2 text-center">
                 <p className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Invoice Statement Breakdown</p>
-                <h4 className="text-lg font-extrabold text-brand-dark font-mono">{formatId(selectedInvoice.id)}</h4>
+                <div className="flex items-center justify-center space-x-2">
+                  <h4 className="text-lg font-extrabold text-brand-dark font-mono">{getInvoiceDisplayNumber(selectedInvoice)}</h4>
+                  {isGeneratedInvoice(selectedInvoice) && (
+                    <span className="px-2 py-0.5 rounded text-[9px] font-extrabold uppercase bg-purple-100 text-purple-800 border border-purple-200">
+                      Official Generated
+                    </span>
+                  )}
+                </div>
                 <div className="inline-flex items-center justify-center">
                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border uppercase ${
                     selectedInvoice.status === 'Paid' 
@@ -1262,6 +1648,51 @@ export default function BillingView({
                     </button>
                   </div>
                 )}
+              </div>
+
+              {/* Official Generated Invoice Action Card */}
+              <div className={`p-3.5 rounded-xl border space-y-2 text-xs ${
+                isGeneratedInvoice(selectedInvoice)
+                  ? 'bg-purple-50/70 border-purple-200 text-purple-950'
+                  : 'bg-brand-surface border-brand-border text-brand-dark'
+              }`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-1.5 font-bold">
+                    <FileText className={`h-4 w-4 ${isGeneratedInvoice(selectedInvoice) ? 'text-purple-700' : 'text-brand-primary'}`} />
+                    <span>{isGeneratedInvoice(selectedInvoice) ? 'Official Generated Document' : 'Invoice Statement Document'}</span>
+                  </div>
+                  {isGeneratedInvoice(selectedInvoice) && (
+                    <span className="text-[8.5px] bg-purple-200 text-purple-900 font-mono font-bold px-1.5 py-0.2 rounded uppercase">
+                      Template Verified
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-brand-stone">
+                  {isGeneratedInvoice(selectedInvoice)
+                    ? 'Generated with official Seven Rocks GmbH banking credentials, line items, and VAT breakdown.'
+                    : 'View, print, or download the full-fidelity Seven Rocks invoice statement as a PDF.'}
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewingInvoice(selectedInvoice);
+                      setShowInvoicePdfModal(true);
+                    }}
+                    className="flex-1 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-lg transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>View / Print PDF</span>
+                  </button>
+                  <a
+                    href="/dashboard/documents"
+                    className="px-3 py-2 bg-white hover:bg-brand-surface border border-brand-border text-brand-primary text-[11px] font-bold rounded-lg transition-colors flex items-center space-x-1 cursor-pointer"
+                    title="Open Document Generator"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Generator</span>
+                  </a>
+                </div>
               </div>
 
               {/* Itemized pricing items */}
@@ -1327,6 +1758,42 @@ export default function BillingView({
                 </div>
               </div>
 
+              {/* Tenant Email Dispatch */}
+              <div className="pt-2 border-t border-brand-border space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] text-brand-stone font-bold uppercase font-sans">Tenant Delivery</span>
+                  <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                    selectedInvoice.sentToTenant
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border border-amber-300'
+                  }`}>
+                    {selectedInvoice.sentToTenant ? `Sent (${selectedInvoice.sentToTenantAt || 'Dispatched'})` : 'Not Sent Yet'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSendingInvoiceEmail}
+                  onClick={() => handleSendInvoice(selectedInvoice)}
+                  className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center space-x-1.5 cursor-pointer ${
+                    selectedInvoice.sentToTenant
+                      ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300'
+                      : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-emerald-700/20'
+                  }`}
+                >
+                  {isSendingInvoiceEmail ? (
+                    <>
+                      <div className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                      <span>Sending to Tenant...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-4 w-4 shrink-0" />
+                      <span>{selectedInvoice.sentToTenant ? 'Re-Send Invoice to Tenant' : 'Send Invoice to Tenant'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
               {/* Auto-Send Reminder Action */}
               {selectedInvoice.status !== 'Paid' && onAddNotification && (
                 <div className="pt-2 border-t border-brand-border space-y-2">
@@ -1357,14 +1824,14 @@ export default function BillingView({
                     <span>Front Desk Settlement Review</span>
                   </div>
                   <p className="text-[11px] text-amber-900 leading-relaxed">
-                    Resident has requested to settle this invoice at reception. Once payment is received via terminal or cash, click to confirm and settle:
+                    Resident has requested to settle this invoice at reception. Select payment method and record paper trail reference:
                   </p>
                   <button
-                    onClick={() => handleRecordPayment(selectedInvoice.id, 'Desk Terminal (Cash/Card)', 'Desk', 'Verified & settled at reception')}
+                    onClick={() => openDeskSettlementModal(selectedInvoice.id, 'Verified & settled at reception')}
                     className="w-full py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-xl transition-colors text-center cursor-pointer flex items-center justify-center space-x-1.5 shadow-sm"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    <span>Confirm Payment Received (Mark Paid)</span>
+                    <span>Settle Payment at Desk (Cash / Card / Bank)</span>
                   </button>
                   <button
                     onClick={() => onUpdateInvoiceStatus(selectedInvoice.id, 'Pending')}
@@ -1380,11 +1847,11 @@ export default function BillingView({
                 <div className="space-y-2.5 pt-2">
                   <p className="text-[10px] text-brand-stone font-bold uppercase text-center font-sans">Settle Account balance</p>
                   <button
-                    onClick={() => handleRecordPayment(selectedInvoice.id, 'Desk Terminal (Cash/Card)', 'Desk')}
+                    onClick={() => openDeskSettlementModal(selectedInvoice.id)}
                     className="w-full py-2.5 bg-brand-surface hover:bg-[#E5E0D8] border border-brand-border text-brand-primary text-[11px] font-bold rounded-xl transition-colors text-center cursor-pointer flex items-center justify-center space-x-1.5 shadow-xs"
                   >
                     <Building className="h-4 w-4" />
-                    <span>Settle Paid at Desk (Cash/Card/Terminal)</span>
+                    <span>Settle Paid at Desk (Cash / Card / Bank)</span>
                   </button>
                 </div>
               )}
@@ -1393,11 +1860,11 @@ export default function BillingView({
                 <div className="pt-2 bg-brand-surface text-brand-primary border border-brand-border p-3 rounded-xl text-[11px] font-bold space-y-1 text-center">
                   <div className="flex items-center justify-center gap-2">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-                    <span>Settled via {selectedInvoice.paymentMethod || 'Desk Terminal'}</span>
+                    <span>Settled via {selectedInvoice.paymentMethod || 'Desk Settlement'}</span>
                   </div>
                   {selectedInvoice.notes && (
                     <p className="text-[10px] font-normal text-brand-stone italic border-t border-brand-border/60 pt-1 mt-1">
-                      Ref/Notes: {selectedInvoice.notes}
+                      Paper Trail: {selectedInvoice.notes}
                     </p>
                   )}
                 </div>
@@ -1433,17 +1900,104 @@ export default function BillingView({
             <form onSubmit={handleCreateInvoice} className="space-y-4 text-xs">
               
               <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">Leaseholder Recipient</label>
+                <div className="flex items-center justify-between">
+                  <label className="block font-bold text-brand-stone">Leaseholder Recipient</label>
+                  {formTenantId === 'none' && (
+                    <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                      Null / Manual Entry
+                    </span>
+                  )}
+                </div>
                 <select
                   value={formTenantId}
-                  onChange={(e) => setFormTenantId(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFormTenantId(val);
+                    const t = tenants.find(item => item.id === val);
+                    if (t) {
+                      setFormRentAmount(t.monthlyRent || 1200);
+                      setManualTenantName(t.name);
+                      setManualRoomNumber(t.roomNumber || '');
+                      setManualBuilding(t.building || 'Seven Rocks');
+                    } else {
+                      setFormRentAmount(0);
+                      setManualTenantName('');
+                      setManualRoomNumber('');
+                      setManualBuilding('Seven Rocks');
+                    }
+                  }}
                   className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
                 >
+                  <option value="none">-- None / Manual Entry (Manual Resident &amp; Values) --</option>
                   {tenants.map((t) => (
                     <option key={t.id} value={t.id}>{t.name} ({t.roomNumber})</option>
                   ))}
                 </select>
               </div>
+
+              {/* Manual Resident & Premises Inputs when formTenantId is 'none' */}
+              {formTenantId === 'none' && (
+                <div className="p-3 bg-amber-50/80 rounded-xl border border-amber-200 space-y-3">
+                  <div className="space-y-1">
+                    <label className="block font-bold text-amber-900">
+                      Resident / Guest Name <span className="text-amber-700">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualTenantName}
+                      onChange={(e) => setManualTenantName(e.target.value)}
+                      placeholder="e.g. Max Mustermann / Walk-in Resident"
+                      className="w-full bg-white border border-amber-300 rounded-lg p-2 font-semibold text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block font-bold text-amber-900">Unit / Room</label>
+                      <input
+                        type="text"
+                        value={manualRoomNumber}
+                        onChange={(e) => setManualRoomNumber(e.target.value)}
+                        placeholder="e.g. Suite 312"
+                        className="w-full bg-white border border-amber-300 rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-bold text-amber-900">Building / Location</label>
+                      <input
+                        type="text"
+                        value={manualBuilding}
+                        onChange={(e) => setManualBuilding(e.target.value)}
+                        placeholder="e.g. Seven Rocks"
+                        className="w-full bg-white border border-amber-300 rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block font-bold text-amber-900">Invoice Number (Optional)</label>
+                      <input
+                        type="text"
+                        value={manualCustomInvoiceNo}
+                        onChange={(e) => setManualCustomInvoiceNo(e.target.value)}
+                        placeholder="Auto-generated if empty"
+                        className="w-full bg-white border border-amber-300 rounded-lg p-2 font-mono text-xs font-semibold text-brand-dark focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-bold text-amber-900">Payment Due Date</label>
+                      <input
+                        type="date"
+                        value={manualDueDate}
+                        onChange={(e) => setManualDueDate(e.target.value)}
+                        className="w-full bg-white border border-amber-300 rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
@@ -1505,7 +2059,7 @@ export default function BillingView({
                 <div className="flex justify-between items-center text-xs">
                   <span className="font-bold text-brand-dark font-serif">Total Statement Amount:</span>
                   <span className="font-extrabold text-brand-dark font-mono text-sm">
-                    €{(formRentAmount + (tenants.find(t => t.id === formTenantId)?.hasExtraPerson ? 85 : 0) + Number(formAddonTotal) + Number(formDepositAmount) + Number(formAdminFee) + Number(formVatAmount)).toFixed(2)}
+                    €{(formRentAmount + (formTenantId !== 'none' && tenants.find(t => t.id === formTenantId)?.hasExtraPerson ? 85 : 0) + Number(formAddonTotal) + Number(formDepositAmount) + Number(formAdminFee) + Number(formVatAmount)).toFixed(2)}
                   </span>
                 </div>
                 <p className="text-[11px] text-brand-stone mt-1">
@@ -1639,91 +2193,588 @@ export default function BillingView({
         </div>
       )}
 
-      {/* Quick Desk Settlement Process Modal */}
-      {showQuickDeskModal && (
+      {/* Front Desk Settlement Process Modal (Cash / Card / Bank Transfer with Paper Trail) */}
+      {showDeskSettlementModal && (
         <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center p-4 z-50 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white rounded-2xl border border-brand-border max-w-md w-full p-6 space-y-5 shadow-2xl animate-scale-up">
+          <div className="bg-white rounded-2xl border border-brand-border max-w-lg w-full p-6 space-y-5 shadow-2xl animate-scale-up">
             <div className="flex justify-between items-start border-b border-brand-surface pb-3">
               <div>
-                <h3 className="font-bold text-brand-dark text-base font-serif">Process Desk Settlement</h3>
-                <p className="text-xs text-brand-stone">Log manual cash or card payment at reception desk</p>
+                <h3 className="font-bold text-brand-dark text-base font-serif">Front Desk Payment Settlement</h3>
+                <p className="text-xs text-brand-stone">Select exact payment method and record paper trail reference</p>
               </div>
               <button 
                 type="button"
-                onClick={() => setShowQuickDeskModal(false)}
-                className="text-brand-stone hover:text-brand-dark cursor-pointer"
+                onClick={() => setShowDeskSettlementModal(false)}
+                className="text-brand-stone hover:text-brand-dark cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleQuickDeskSubmit} className="space-y-4 text-xs">
-              <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">Select Pending Invoice *</label>
-                <select
-                  value={quickDeskInvoiceId}
-                  onChange={(e) => setQuickDeskInvoiceId(e.target.value)}
-                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
-                  required
-                >
-                  <option value="">-- Choose Pending / Overdue Invoice --</option>
-                  {invoices.filter(inv => inv.status !== 'Paid').map(inv => (
-                    <option key={inv.id} value={inv.id}>
-                      {formatId(inv.id)} - {inv.tenantName} ({inv.roomNumber}) - €{(inv.totalAmount ?? 0).toFixed(2)} [{inv.status}]
-                    </option>
-                  ))}
-                </select>
+            <form onSubmit={handleDeskSettlementSubmit} className="space-y-4 text-xs">
+              {/* Selected Invoice Banner or Dropdown */}
+              {settlementInvoiceId ? (
+                (() => {
+                  const targetInv = invoices.find(inv => inv.id === settlementInvoiceId);
+                  return (
+                    <div className="p-3 bg-brand-surface rounded-xl border border-brand-border space-y-1">
+                      <div className="flex justify-between items-center">
+                        <span className="font-mono font-bold text-brand-dark text-xs">
+                          {targetInv ? getInvoiceDisplayNumber(targetInv) : settlementInvoiceId}
+                        </span>
+                        <span className="font-mono font-bold text-brand-primary text-sm">
+                          €{(targetInv?.totalAmount ?? 0).toFixed(2)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-brand-secondary font-medium">
+                        Resident: <strong className="text-brand-dark">{targetInv?.tenantName || 'Resident'}</strong> • Unit {targetInv?.roomNumber || '—'} ({targetInv?.building || 'Seven Rocks'})
+                      </p>
+                      <div className="flex items-center justify-between pt-1 text-[10px] text-brand-stone border-t border-brand-border/60">
+                        <span>Current Status: <strong className="text-amber-800">{targetInv?.status}</strong></span>
+                        <button
+                          type="button"
+                          onClick={() => setSettlementInvoiceId('')}
+                          className="text-brand-primary hover:underline font-semibold cursor-pointer"
+                        >
+                          Change Invoice
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-brand-stone">Select Pending Invoice *</label>
+                  <select
+                    value={settlementInvoiceId}
+                    onChange={(e) => setSettlementInvoiceId(e.target.value)}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                    required
+                  >
+                    <option value="">-- Choose Pending / Overdue Invoice --</option>
+                    {invoices.filter(inv => inv.status !== 'Paid').map(inv => (
+                      <option key={inv.id} value={inv.id}>
+                        {getInvoiceDisplayNumber(inv)} - {inv.tenantName} (Unit {inv.roomNumber}) - €{(inv.totalAmount ?? 0).toFixed(2)} [{inv.status}]
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Exact Payment Method Selection: Cash | Card (POS Terminal) | Bank Transfer */}
+              <div className="space-y-2">
+                <label className="block font-bold text-brand-dark text-xs">
+                  Exact Payment Method <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {/* Cash */}
+                  <div
+                    onClick={() => setSettlementMethod('Cash')}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition-all space-y-1 flex flex-col justify-between ${
+                      settlementMethod === 'Cash'
+                        ? 'bg-emerald-50/80 border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs'
+                        : 'bg-brand-surface/40 hover:bg-brand-surface border-brand-border'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className={`p-2 rounded-lg ${settlementMethod === 'Cash' ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-700 border border-emerald-200'}`}>
+                        <Banknote className="h-4 w-4" />
+                      </div>
+                      {settlementMethod === 'Cash' && (
+                        <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-bold text-slate-900 text-xs mt-1">Cash</p>
+                      <p className="text-[10px] text-slate-600 leading-tight">Physical cash received at front desk</p>
+                    </div>
+                  </div>
+
+                  {/* Card (POS Terminal) */}
+                  <div
+                    onClick={() => setSettlementMethod('Card (POS Terminal)')}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition-all space-y-1 flex flex-col justify-between ${
+                      settlementMethod === 'Card (POS Terminal)'
+                        ? 'bg-blue-50/80 border-blue-500 ring-2 ring-blue-500/20 shadow-xs'
+                        : 'bg-brand-surface/40 hover:bg-brand-surface border-brand-border'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className={`p-2 rounded-lg ${settlementMethod === 'Card (POS Terminal)' ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 border border-blue-200'}`}>
+                        <CreditCard className="h-4 w-4" />
+                      </div>
+                      {settlementMethod === 'Card (POS Terminal)' && (
+                        <span className="w-2 h-2 rounded-full bg-blue-600"></span>
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-bold text-slate-900 text-xs mt-1">Card (POS Terminal)</p>
+                      <p className="text-[10px] text-slate-600 leading-tight">Physical card / PIN / terminal slip</p>
+                    </div>
+                  </div>
+
+                  {/* Bank Transfer */}
+                  <div
+                    onClick={() => setSettlementMethod('Bank Transfer')}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition-all space-y-1 flex flex-col justify-between ${
+                      settlementMethod === 'Bank Transfer'
+                        ? 'bg-purple-50/80 border-purple-500 ring-2 ring-purple-500/20 shadow-xs'
+                        : 'bg-brand-surface/40 hover:bg-brand-surface border-brand-border'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className={`p-2 rounded-lg ${settlementMethod === 'Bank Transfer' ? 'bg-purple-600 text-white' : 'bg-white text-purple-700 border border-purple-200'}`}>
+                        <Landmark className="h-4 w-4" />
+                      </div>
+                      {settlementMethod === 'Bank Transfer' && (
+                        <span className="w-2 h-2 rounded-full bg-purple-600"></span>
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-bold text-slate-900 text-xs mt-1">Bank Transfer</p>
+                      <p className="text-[10px] text-slate-600 leading-tight">SEPA wire / transfer verified by desk</p>
+                    </div>
+                  </div>
+                </div>
               </div>
 
+              {/* Paper Trail Reference / Audit Note */}
               <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">Physical Settlement Method *</label>
-                <select
-                  value={quickDeskMethod}
-                  onChange={(e) => setQuickDeskMethod(e.target.value)}
-                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
-                >
-                  <option value="Desk Terminal (Cash/Card)">Desk Terminal (Physical Card / Contactless)</option>
-                  <option value="Desk Cash Receipt">Desk Cash Settle (Physical Cash)</option>
-                  <option value="Desk Manual Receipt">Desk Manual Settle (Bank/Cheque/Other)</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">Optional Notes / Reference</label>
+                <div className="flex justify-between items-center">
+                  <label className="block font-bold text-brand-dark text-xs">Paper Trail Reference / Audit Note</label>
+                  <span className="text-[10px] text-brand-stone">Recommended for audit</span>
+                </div>
                 <input
                   type="text"
-                  placeholder="e.g. Check #123, Received by: John, Receipt #456"
-                  value={quickDeskNotes}
-                  onChange={(e) => setQuickDeskNotes(e.target.value)}
+                  placeholder={
+                    settlementMethod === 'Cash'
+                      ? 'e.g. Cash Receipt #CR-2024-88, Handed over to Desk'
+                      : settlementMethod === 'Card (POS Terminal)'
+                      ? 'e.g. Terminal Auth #673901, Slip #42, Terminal 1'
+                      : 'e.g. SEPA Transfer Ref #TXN-90412, Verified on account'
+                  }
+                  value={settlementNotes}
+                  onChange={(e) => setSettlementNotes(e.target.value)}
                   className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary placeholder-brand-stone/40"
                 />
+                <p className="text-[10.5px] text-brand-stone">
+                  This reference will be saved to the paper trail on the resident invoice and the desk settlement ledger.
+                </p>
               </div>
 
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 leading-relaxed">
-                <p className="font-bold">Staff Audit Confirmation:</p>
-                Logging this settlement marks the invoice as <strong>Paid</strong> and updates the resident portal invoice status immediately.
+              {/* Audit Notice */}
+              <div className="p-3 bg-brand-surface/60 border border-brand-border rounded-xl text-[11px] text-brand-secondary leading-relaxed flex items-start space-x-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold text-brand-dark">Paper Trail Confirmation:</span> Logging settlement as <strong>{settlementMethod}</strong> will immediately mark the invoice as <strong>Paid</strong>, record the settlement date, and update the invoice print view.
+                </div>
               </div>
 
+              {/* Modal Buttons */}
               <div className="flex space-x-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowQuickDeskModal(false)}
+                  onClick={() => setShowDeskSettlementModal(false)}
                   className="flex-1 py-2.5 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-secondary rounded-xl text-xs font-bold transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-brand flex items-center justify-center space-x-1"
+                  disabled={!settlementInvoiceId}
+                  className="flex-1 py-2.5 bg-brand-primary hover:bg-[#4E4E37] disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-brand flex items-center justify-center space-x-1.5"
                 >
-                  <Building className="h-4 w-4" />
-                  <span>Confirm Desk Settle</span>
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>Confirm Settlement</span>
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* Official Seven Rocks Invoice PDF Preview Modal */}
+      {showInvoicePdfModal && previewingInvoice && (
+        <div className="fixed inset-0 bg-slate-950/75 flex items-center justify-center p-3 sm:p-6 z-50 backdrop-blur-xs animate-fade-in overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-brand-border max-w-4xl w-full max-h-[94vh] flex flex-col shadow-2xl animate-scale-up overflow-hidden my-auto">
+            {/* Modal Top Bar */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-brand-border bg-[#FAF9F6] shrink-0">
+              <div className="flex items-center space-x-3">
+                <div className="p-2.5 bg-brand-primary text-white rounded-xl shadow-xs">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex items-center space-x-2">
+                    <h3 className="font-bold text-brand-dark text-base font-serif">
+                      Invoice #{getInvoiceDisplayNumber(previewingInvoice)}
+                    </h3>
+                    {isGeneratedInvoice(previewingInvoice) && (
+                      <span className="px-2 py-0.5 rounded text-[9.5px] font-extrabold uppercase bg-purple-100 text-purple-800 border border-purple-200">
+                        Official Generated
+                      </span>
+                    )}
+                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold border uppercase ${
+                      previewingInvoice.status === 'Paid'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : previewingInvoice.status === 'Pending'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-rose-50 text-rose-800 border-rose-200'
+                    }`}>
+                      {previewingInvoice.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-brand-stone mt-0.5">
+                    Official Seven Rocks GmbH Serviced Residence Statement • {previewingInvoice.tenantName} ({previewingInvoice.roomNumber})
+                  </p>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  disabled={isSendingInvoiceEmail}
+                  onClick={() => handleSendInvoice(previewingInvoice)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer shadow-xs ${
+                    previewingInvoice.sentToTenant
+                      ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-emerald-700/20'
+                  }`}
+                  title={previewingInvoice.sentToTenant ? `Dispatched to tenant on ${previewingInvoice.sentToTenantAt || 'Yes'}. Click to re-send.` : "Send invoice notification email to tenant"}
+                >
+                  {isSendingInvoiceEmail ? (
+                    <>
+                      <div className="h-3.5 w-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{previewingInvoice.sentToTenant ? 'Re-Send to Tenant' : 'Send to Tenant'}</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isDownloadingPdf}
+                  onClick={handleDownloadModalPdf}
+                  className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+                >
+                  {isDownloadingPdf ? (
+                    <>
+                      <div className="h-3.5 w-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <span>Generating PDF...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download PDF</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrintModalInvoice}
+                  className="px-3.5 py-2 bg-white hover:bg-brand-surface border border-brand-border text-brand-dark rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer shadow-2xs"
+                  title="Print official invoice"
+                >
+                  <Printer className="h-3.5 w-3.5 text-brand-stone" />
+                  <span>Print</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowInvoicePdfModal(false)}
+                  className="p-2 text-brand-stone hover:text-brand-dark rounded-xl hover:bg-brand-surface cursor-pointer transition-colors"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body - Printable A4 Document Preview */}
+            <div className="flex-1 overflow-y-auto p-4 md:p-8 bg-slate-100 flex justify-center">
+              <div
+                id="billing-invoice-printable-template"
+                className="bg-white p-8 md:p-12 rounded-xl shadow-lg w-full max-w-[794px] min-h-[750px] text-slate-900 text-xs font-sans space-y-6"
+                style={{ width: '794px', boxSizing: 'border-box' }}
+              >
+                {/* Top Section: Brand & Company Info (Left) + Invoice Metadata (Right) */}
+                <div className="flex justify-between items-start gap-4">
+                  {/* Left: Logo & Company Address */}
+                  <div className="space-y-4 max-w-[280px]">
+                    <div className="flex items-center space-x-2.5">
+                      <SevenRocksLogo className="h-10 w-10 text-[#A4854E]" />
+                      <div className="flex flex-col">
+                        <span className="font-serif text-lg tracking-[0.18em] font-bold text-[#A4854E] uppercase leading-tight">
+                          Seven Rocks
+                        </span>
+                        <span className="text-[7.5px] tracking-[0.25em] text-[#8C733E] uppercase font-sans font-semibold">
+                          Serviced Residences
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] leading-relaxed text-slate-800 space-y-0.5">
+                      <p className="font-bold text-slate-900">{OFFICIAL_COMPANY_DETAILS.name}</p>
+                      <p>{OFFICIAL_COMPANY_DETAILS.addressLine1}</p>
+                      <p>{OFFICIAL_COMPANY_DETAILS.addressCity}</p>
+                      <p><span className="font-semibold text-slate-700">E:</span> {OFFICIAL_COMPANY_DETAILS.email}</p>
+                      <p><span className="font-semibold text-slate-700">T:</span> {OFFICIAL_COMPANY_DETAILS.phone}</p>
+                      <p><span className="font-semibold text-slate-700">UID-Nr.:</span> {OFFICIAL_COMPANY_DETAILS.uidNr}</p>
+                    </div>
+
+                    {/* Recipient "To" Section */}
+                    <div className="pt-2 text-[11px] leading-relaxed text-slate-800 space-y-0.5">
+                      <p className="font-bold text-slate-900">To</p>
+                      <p className="font-semibold text-slate-900">{previewingInvoice.tenantName || 'Resident'}</p>
+                      <p><span className="font-semibold text-slate-700">Accommodation:</span> Unit {previewingInvoice.roomNumber}, {previewingInvoice.building}</p>
+                      {previewingInvoice.paymentMethod && (
+                        <p><span className="font-semibold text-slate-700">Payment:</span> {previewingInvoice.paymentMethod}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right: "Invoice" Title & Metadata Grid */}
+                  <div className="text-right space-y-2">
+                    <h1 className="text-3xl md:text-4xl font-bold font-sans text-slate-900 tracking-tight">
+                      Invoice
+                    </h1>
+
+                    <div className="inline-block text-left text-[11px] leading-relaxed text-slate-800 pt-1">
+                      <table className="invoice-meta-table" style={{ borderCollapse: 'collapse', border: 'none', width: 'auto' }}>
+                        <tbody>
+                          <tr>
+                            <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Invoice no.</td>
+                            <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                            <td className="font-bold font-mono text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{getInvoiceDisplayNumber(previewingInvoice)}</td>
+                          </tr>
+                          <tr>
+                            <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Inv. Date</td>
+                            <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                            <td className="text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{previewingInvoice.date}</td>
+                          </tr>
+                          <tr>
+                            <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Due Date</td>
+                            <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                            <td className="text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{previewingInvoice.dueDate}</td>
+                          </tr>
+                          <tr>
+                            <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Status</td>
+                            <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                            <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{previewingInvoice.status}</td>
+                          </tr>
+                          {previewingInvoice.status === 'Paid' && (
+                            <>
+                              <tr>
+                                <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Payment Mode</td>
+                                <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                                <td className="font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{previewingInvoice.paymentMethod || 'Desk Settlement'}</td>
+                              </tr>
+                              <tr>
+                                <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Payment Date</td>
+                                <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                                <td className="font-mono text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{previewingInvoice.paymentDate || previewingInvoice.date}</td>
+                              </tr>
+                            </>
+                          )}
+                          <tr>
+                            <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Tenant Name</td>
+                            <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                            <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{previewingInvoice.tenantName}</td>
+                          </tr>
+                          <tr>
+                            <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Accommodation</td>
+                            <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                            <td className="text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>Unit {previewingInvoice.roomNumber}, {previewingInvoice.building}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Line Items Table */}
+                <div className="mt-6">
+                  <table 
+                    className="w-full text-left text-[11px] border-collapse invoice-table border border-slate-900" 
+                    style={{ border: '1px solid #0f172a', tableLayout: 'fixed', width: '100%' }}
+                  >
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-900 font-bold uppercase text-[10px]">
+                        <th className="py-2.5 px-2 border border-slate-900 text-center" style={{ width: '8%' }}>Sl. No.</th>
+                        <th className="py-2.5 px-3 border border-slate-900" style={{ width: '33%' }}>Description</th>
+                        <th className="py-2.5 px-2 border border-slate-900 text-right font-mono" style={{ width: '12%' }}>Amount</th>
+                        <th className="py-2.5 px-2 border border-slate-900 text-center font-mono" style={{ width: '9%' }}>VAT%</th>
+                        <th className="py-2.5 px-2 border border-slate-900 text-right font-mono" style={{ width: '12%' }}>VAT Amount</th>
+                        <th className="py-2.5 px-2 border border-slate-900 text-right font-mono" style={{ width: '12%' }}>Extra Taxes</th>
+                        <th className="py-2.5 px-2 border border-slate-900 text-right font-mono" style={{ width: '14%' }}>Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="text-slate-800">
+                        <td className="py-2 px-2 border border-slate-900 text-center font-mono">1</td>
+                        <td className="py-2 px-3 border border-slate-900 font-medium">{previewingInvoice.description || 'Monthly Serviced Residence Fee'}</td>
+                        <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{(previewingInvoice.rentAmount ?? previewingInvoice.subtotal ?? 0).toFixed(2)}</td>
+                        <td className="py-2 px-2 border border-slate-900 text-center font-mono">{previewingInvoice.vatRate ? `${previewingInvoice.vatRate}%` : '—'}</td>
+                        <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{(previewingInvoice.vatAmount ?? 0).toFixed(2)}</td>
+                        <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                        <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{(previewingInvoice.totalAmount ?? 0).toFixed(2)}</td>
+                      </tr>
+
+                      {previewingInvoice.extraPersonSurcharge > 0 && (
+                        <tr className="text-slate-800">
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">2</td>
+                          <td className="py-2 px-3 border border-slate-900 font-medium">Co-occupant Extra Surcharge</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{previewingInvoice.extraPersonSurcharge.toFixed(2)}</td>
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">—</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{previewingInvoice.extraPersonSurcharge.toFixed(2)}</td>
+                        </tr>
+                      )}
+
+                      {previewingInvoice.addOnTotal > 0 && (
+                        <tr className="text-slate-800">
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">3</td>
+                          <td className="py-2 px-3 border border-slate-900 font-medium">Add-on Service Bundle</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{previewingInvoice.addOnTotal.toFixed(2)}</td>
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">—</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{previewingInvoice.addOnTotal.toFixed(2)}</td>
+                        </tr>
+                      )}
+
+                      {/* Total Row */}
+                      <tr className="bg-slate-50 font-bold text-slate-900">
+                        <td colSpan={2} className="py-2.5 px-3 border border-slate-900 text-right font-serif">
+                          Total (EUR):
+                        </td>
+                        <td className="py-2.5 px-3 border border-slate-900 text-right font-mono">
+                          €{(previewingInvoice.subtotal ?? previewingInvoice.rentAmount ?? 0).toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-2 border border-slate-900 text-center font-mono">-</td>
+                        <td className="py-2.5 px-3 border border-slate-900 text-right font-mono">
+                          €{(previewingInvoice.vatAmount ?? 0).toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 border border-slate-900 text-right font-mono">
+                          €0.00
+                        </td>
+                        <td className="py-2.5 px-3 border border-slate-900 text-right font-mono text-emerald-900 text-xs">
+                          €{(previewingInvoice.totalAmount ?? 0).toFixed(2)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Official Paper Trail / Settlement Section */}
+                {previewingInvoice.status === 'Paid' && (
+                  <div className="mt-5 p-3.5 bg-slate-50 border border-slate-300 rounded-lg text-[11px] text-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
+                      <span className="font-bold text-slate-900 uppercase tracking-wider text-[10px] flex items-center gap-1.5">
+                        <span className="inline-block w-2 h-2 rounded-full bg-emerald-600"></span>
+                        Official Settlement Paper Trail / Zahlungsbeleg
+                      </span>
+                      <span className="font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded text-[9.5px]">
+                        PAID &amp; SETTLED
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 text-[10.5px]">
+                      <div>
+                        <p className="text-[9px] text-slate-500 uppercase font-bold">Mode of Payment</p>
+                        <p className="font-bold text-slate-900">{previewingInvoice.paymentMethod || 'Desk Settlement'}</p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-slate-500 uppercase font-bold">Settlement Channel</p>
+                        <p className="font-semibold text-slate-800">{previewingInvoice.paymentChannel === 'Desk' ? 'Front Desk / Reception' : (previewingInvoice.paymentChannel || 'Front Desk')}</p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-slate-500 uppercase font-bold">Settlement Date</p>
+                        <p className="font-mono text-slate-900">{previewingInvoice.paymentDate || previewingInvoice.date}</p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-slate-500 uppercase font-bold">Paper Trail Reference</p>
+                        <p className="font-mono text-slate-900 truncate" title={previewingInvoice.notes || 'Settled at reception desk'}>
+                          {previewingInvoice.notes || 'Verified & Settled at Reception'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Bank Details Section */}
+                <div className="pt-6 space-y-2 text-[11px] text-slate-800">
+                  <h3 className="font-bold text-slate-900 text-xs">Bank Details</h3>
+                  <table className="invoice-bank-table" style={{ borderCollapse: 'collapse', border: 'none', width: 'auto' }}>
+                    <tbody>
+                      <tr>
+                        <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Bank</td>
+                        <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                        <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.bank}</td>
+                      </tr>
+                      <tr>
+                        <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Account Name</td>
+                        <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                        <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.accountName}</td>
+                      </tr>
+                      <tr>
+                        <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>IBAN</td>
+                        <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                        <td className="font-mono font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.iban}</td>
+                      </tr>
+                      <tr>
+                        <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>BIC</td>
+                        <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
+                        <td className="font-mono font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.bic}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Footer Section */}
+                <div className="pt-8 space-y-3">
+                  <p className="text-center text-xs font-semibold text-slate-900 italic">
+                    {OFFICIAL_COMPANY_DETAILS.tagline}
+                  </p>
+
+                  <div className="grid grid-cols-3 gap-4 text-[9.5px] leading-relaxed text-slate-600 border-t border-slate-200 pt-3" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+                    <div>
+                      <p className="font-bold text-slate-900">{OFFICIAL_COMPANY_DETAILS.name}</p>
+                      <p>{OFFICIAL_COMPANY_DETAILS.fullAddress}</p>
+                      <p>{OFFICIAL_COMPANY_DETAILS.infoEmail}</p>
+                    </div>
+
+                    <div>
+                      <p><span className="font-medium text-slate-700">USt:</span> {OFFICIAL_COMPANY_DETAILS.uidNr}</p>
+                      <p className="font-semibold text-slate-800">{OFFICIAL_COMPANY_DETAILS.bank}</p>
+                      <p>{OFFICIAL_COMPANY_DETAILS.accountName}</p>
+                    </div>
+
+                    <div>
+                      <p><span className="font-medium text-slate-700">IBAN:</span> {OFFICIAL_COMPANY_DETAILS.iban}</p>
+                      <p><span className="font-medium text-slate-700">BIC:</span> {OFFICIAL_COMPANY_DETAILS.bic}</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Seven Rocks CSV Export Center */}
+      <CsvExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        initialDataset={exportModalDataset}
+        invoices={invoices}
+        tenants={tenants}
+        onAddActivity={onAddActivity}
+      />
 
     </div>
   );

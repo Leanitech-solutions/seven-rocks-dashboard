@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect } from 'react';
-import { Search, Calendar, ShieldCheck, HelpCircle, Menu } from 'lucide-react';
+import { Search, Calendar, ShieldCheck, HelpCircle, Menu, Download } from 'lucide-react';
 
 interface HeaderProps {
   title: string;
@@ -8,9 +8,10 @@ interface HeaderProps {
   setSearchTerm: (term: string) => void;
   onOpenFaq: () => void;
   onOpenMobileSidebar?: () => void;
+  onOpenExport?: () => void;
 }
 
-export default function Header({ title, searchTerm, setSearchTerm, onOpenFaq, onOpenMobileSidebar }: HeaderProps) {
+export default function Header({ title, searchTerm, setSearchTerm, onOpenFaq, onOpenMobileSidebar, onOpenExport }: HeaderProps) {
   const [formattedDate, setFormattedDate] = useState<string>('');
 
   useEffect(() => {
@@ -75,6 +76,18 @@ export default function Header({ title, searchTerm, setSearchTerm, onOpenFaq, on
             {formattedDate}
           </span>
         </div>
+
+        {/* CSV Export Center Quick Link */}
+        {onOpenExport && (
+          <button
+            onClick={onOpenExport}
+            className="flex items-center space-x-1.5 px-2.5 py-1.5 md:px-3 bg-orange-50 hover:bg-orange-100 border border-orange-200 text-natural-orange rounded-lg text-[10px] md:text-xs font-bold transition-all shadow-2xs shrink-0 cursor-pointer"
+            title="Open Seven Rocks CSV Export Center (Timeline & Monthly datasets)"
+          >
+            <Download className="h-3.5 w-3.5 text-natural-orange" />
+            <span className="hidden sm:inline">Export CSV</span>
+          </button>
+        )}
 
         {/* FAQ Quick Link */}
         <button

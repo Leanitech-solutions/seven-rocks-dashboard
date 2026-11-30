@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Notification, Tenant } from '../types';
 import { BUILDINGS_LIST } from '../mockData';
+import { AuditGridSkeleton } from './Skeleton';
 
 interface NotificationsViewProps {
   notifications: Notification[];
@@ -199,9 +200,7 @@ export default function NotificationsView({
           </div>
 
           {loadingAudit ? (
-            <div className="bg-white p-12 rounded-2xl border border-brand-border text-center text-xs text-brand-stone">
-              Scanning database rows, media files, and message logs...
-            </div>
+            <AuditGridSkeleton />
           ) : (
             <div className="space-y-6">
               {/* Three Column Overview */}

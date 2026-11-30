@@ -18,7 +18,15 @@ import {
   FileSpreadsheet,
   Calculator,
   Lock,
-  Sparkles
+  Sparkles,
+  Edit3,
+  RotateCcw,
+  ShieldAlert,
+  Image as ImageIcon,
+  Landmark,
+  Send,
+  Clock,
+  X
 } from 'lucide-react';
 import { Tenant, Invoice } from '../types';
 import { SevenRocksLogo } from './SevenRocksLogo';
@@ -27,6 +35,7 @@ interface DocumentGeneratorViewProps {
   tenants: Tenant[];
   invoices: Invoice[];
   onCreateInvoice?: (invoice: any) => Promise<any>;
+  onSendInvoiceToTenant?: (invoiceId: string, email?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   onAddActivity?: (type: 'tenant' | 'billing' | 'ticket' | 'notification' | 'addon', action: string, details: string) => void;
 }
 
@@ -53,9 +62,27 @@ export interface InvoiceMetadata {
   tenantUid: string;
 }
 
+export interface CompanyDetails {
+  name: string;
+  logoUrl: string;
+  addressLine1: string;
+  addressCity: string;
+  fullAddress: string;
+  email: string;
+  infoEmail: string;
+  phone: string;
+  uidNr: string;
+  bank: string;
+  accountName: string;
+  iban: string;
+  bic: string;
+  tagline: string;
+}
+
 // Approved Official Company & Banking Credentials
-export const OFFICIAL_COMPANY_DETAILS = {
+export const OFFICIAL_COMPANY_DETAILS: CompanyDetails = {
   name: 'SEVEN ROCKS GmbH',
+  logoUrl: '',
   addressLine1: 'Laaer Berg Straße 47A 1100',
   addressCity: 'wien',
   fullAddress: 'Laaer Berg Straße 47A 1100 wien AT',
@@ -74,10 +101,88 @@ export default function DocumentGeneratorView({
   tenants,
   invoices,
   onCreateInvoice,
+  onSendInvoiceToTenant,
   onAddActivity
 }: DocumentGeneratorViewProps) {
   const [docType, setDocType] = useState<'invoice' | 'extension'>('invoice');
-  const [selectedTenantId, setSelectedTenantId] = useState<string>(tenants[0]?.id || '');
+  const [selectedTenantId, setSelectedTenantId] = useState<string>(tenants[0]?.id || 'none');
+  const [canIssueInvoices, setCanIssueInvoices] = useState(true);
+
+  // Tracking last generated invoice for explicit "Send to Tenant" option
+  const [lastGeneratedInvoice, setLastGeneratedInvoice] = useState<{
+    id: string;
+    invoiceNumber: string;
+    tenantName: string;
+    tenantEmail: string;
+    sent: boolean;
+    sentAt?: string;
+  } | null>(null);
+  const [isSendingToTenant, setIsSendingToTenant] = useState<boolean>(false);
+
+  // Custom Company & Banking Details State (Editable with confirmatory button)
+  const [isCustomCompanyEnabled, setIsCustomCompanyEnabled] = useState<boolean>(false);
+  const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
+  const [companyDetails, setCompanyDetails] = useState<CompanyDetails>(() => ({ ...OFFICIAL_COMPANY_DETAILS }));
+
+  const handleUpdateCompanyDetail = (key: keyof CompanyDetails, value: string) => {
+    setCompanyDetails(prev => {
+      const updated = { ...prev, [key]: value };
+      if (key === 'addressLine1' || key === 'addressCity') {
+        const line1 = key === 'addressLine1' ? value : prev.addressLine1;
+        const city = key === 'addressCity' ? value : prev.addressCity;
+        updated.fullAddress = `${line1} ${city} AT`.trim();
+      }
+      return updated;
+    });
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Please upload an image file (PNG, JPG, SVG, WebP)');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const result = event.target?.result as string;
+      if (result) {
+        handleUpdateCompanyDetail('logoUrl', result);
+        showToast('Custom logo uploaded successfully');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleResetToOfficialCompany = () => {
+    setCompanyDetails({ ...OFFICIAL_COMPANY_DETAILS });
+    showToast('Reset company & banking details to official standard');
+  };
+
+  const handleDisableCustomCompany = () => {
+    setCompanyDetails({ ...OFFICIAL_COMPANY_DETAILS });
+    setIsCustomCompanyEnabled(false);
+    showToast('Custom company details disabled. Using official credentials.');
+  };
+
+  useEffect(() => {
+    fetch('/api/me')
+      .then(r => r.json())
+      .then(data => {
+        if (data.user) {
+          const role = data.user.role;
+          const depts = Array.isArray(data.user.department) ? data.user.department : [];
+          const isSuperAdmin = role === 'super_admin';
+          const isFinance = role === 'finance' || depts.includes('finance') || depts.includes('billing');
+          const isOpsOnly = (role === 'operations' || depts.includes('operations')) && !isFinance && !isSuperAdmin;
+          if (isOpsOnly) {
+            setCanIssueInvoices(false);
+            setDocType('extension');
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Helper to format date as YYYY-MM-DD
   const formatDate = (date: Date) => date.toISOString().split('T')[0];
@@ -89,9 +194,12 @@ export default function DocumentGeneratorView({
     return formatDate(d);
   }, []);
 
+  const isManualTenant = selectedTenantId === 'none' || selectedTenantId === '';
+
   const selectedTenant = useMemo(() => {
-    return tenants.find(t => t.id === selectedTenantId) || tenants[0] || null;
-  }, [tenants, selectedTenantId]);
+    if (isManualTenant) return null;
+    return tenants.find(t => t.id === selectedTenantId) || null;
+  }, [tenants, selectedTenantId, isManualTenant]);
 
   // Invoice Metadata State
   const [metadata, setMetadata] = useState<InvoiceMetadata>(() => {
@@ -117,6 +225,18 @@ export default function DocumentGeneratorView({
   // Keep metadata in sync when tenant changes if fields weren't customized
   const handleTenantChange = (tenantId: string) => {
     setSelectedTenantId(tenantId);
+    if (tenantId === 'none' || tenantId === '') {
+      setMetadata(prev => ({
+        ...prev,
+        tenantName: '',
+        tenantEmail: '',
+        tenantPhone: '',
+        accommodation: '',
+        stayPeriod: '',
+        guestCount: '1'
+      }));
+      return;
+    }
     const tenant = tenants.find(t => t.id === tenantId);
     if (tenant) {
       setMetadata(prev => ({
@@ -413,12 +533,28 @@ export default function DocumentGeneratorView({
         try {
           const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
           const validTenantId = selectedTenant?.id && uuidPattern.test(selectedTenant.id) ? selectedTenant.id : null;
-          await onCreateInvoice({
+
+          // Parse room and building from accommodation if manual
+          const manualRoom = metadata.accommodation.match(/(?:Unit|Suite|Room|Apt)\s*([^,;]+)/i)?.[1]?.trim() || 
+            metadata.accommodation.split(',')[0]?.replace(/(?:Unit|Suite|Room|Apt)\s*/i, '').trim() || '';
+          const manualBuilding = metadata.accommodation.includes(',') 
+            ? metadata.accommodation.split(',').slice(1).join(',').trim() 
+            : 'Seven Rocks';
+
+          const resolvedRoom = selectedTenant?.roomNumber || manualRoom;
+          const resolvedBuilding = selectedTenant?.building || manualBuilding;
+          const resolvedName = metadata.tenantName.trim() || 'Manual Entry / Guest';
+
+          const roomForNotes = resolvedRoom ? ` | Room: ${resolvedRoom}` : '';
+          const buildingForNotes = resolvedBuilding ? ` | Building: ${resolvedBuilding}` : '';
+
+          const created = await onCreateInvoice({
             invoiceNumber: metadata.invoiceNumber,
+            isGenerated: true,
             tenantId: validTenantId,
-            tenantName: metadata.tenantName,
-            roomNumber: selectedTenant?.roomNumber || '',
-            building: selectedTenant?.building || '',
+            tenantName: resolvedName,
+            roomNumber: resolvedRoom,
+            building: resolvedBuilding,
             date: metadata.invDate,
             dueDate: metadata.dueDate,
             amount: invoiceGrandTotal,
@@ -434,7 +570,17 @@ export default function DocumentGeneratorView({
             status: 'Pending',
             type: 'Standard Invoice',
             description: lineItems.map(i => i.description).filter(Boolean).join('; ') || 'Serviced Residence Fee',
-            notes: `Invoice No: ${metadata.invoiceNumber}`,
+            notes: `Invoice No: ${metadata.invoiceNumber} | Resident: ${resolvedName}${roomForNotes}${buildingForNotes}`,
+            sendToTenant: false,
+          });
+
+          const createdId = (created && (created.id || created.invoiceNumber)) || metadata.invoiceNumber;
+          setLastGeneratedInvoice({
+            id: createdId,
+            invoiceNumber: metadata.invoiceNumber,
+            tenantName: resolvedName,
+            tenantEmail: metadata.tenantEmail || selectedTenant?.email || '',
+            sent: false,
           });
         } catch (err) {
           console.warn('Optional invoice auto-record note:', err);
@@ -443,16 +589,17 @@ export default function DocumentGeneratorView({
 
       // Log Activity
       if (onAddActivity) {
+        const targetResident = metadata.tenantName.trim() || selectedTenant?.name || 'Manual Resident';
         onAddActivity(
           'billing',
           `Generated ${docType === 'invoice' ? 'Invoice' : 'Extension'} Document`,
-          `Staff generated and downloaded ${docType === 'invoice' ? `Invoice #${metadata.invoiceNumber} (€${invoiceGrandTotal.toFixed(2)})` : `Contract Extension (+${extensionMonths}m)`} for ${metadata.tenantName || selectedTenant?.name}.`
+          `Staff generated and downloaded ${docType === 'invoice' ? `Invoice #${metadata.invoiceNumber} (€${invoiceGrandTotal.toFixed(2)})` : `Contract Extension (+${extensionMonths}m)`} for ${targetResident}.`
         );
       }
 
       showToast(
         docType === 'invoice'
-          ? `Invoice #${metadata.invoiceNumber} downloaded directly as PDF!`
+          ? `Invoice #${metadata.invoiceNumber} generated & downloaded! Review and click "Send to Tenant" when ready.`
           : `Contract Extension document downloaded directly as PDF!`
       );
     } catch (err: any) {
@@ -460,6 +607,69 @@ export default function DocumentGeneratorView({
       showToast(`Failed to generate PDF: ${err.message || 'Unknown error'}`);
     } finally {
       setIsGeneratingPdf(false);
+    }
+  };
+
+  // Explicit handler to send generated invoice to tenant
+  const handleSendInvoiceToTenant = async () => {
+    if (!lastGeneratedInvoice) {
+      showToast('Please generate the invoice first before sending to tenant.');
+      return;
+    }
+    if (lastGeneratedInvoice.sent) {
+      showToast('This invoice has already been sent to the tenant.');
+      return;
+    }
+    const emailToSend = lastGeneratedInvoice.tenantEmail || metadata.tenantEmail || selectedTenant?.email;
+    if (!emailToSend || !emailToSend.includes('@')) {
+      showToast('Error: Please provide a valid recipient email address for this resident.');
+      return;
+    }
+
+    setIsSendingToTenant(true);
+    try {
+      if (onSendInvoiceToTenant) {
+        const res = await onSendInvoiceToTenant(lastGeneratedInvoice.id, emailToSend);
+        if (res.success) {
+          const sentDate = new Date().toISOString().split('T')[0];
+          setLastGeneratedInvoice(prev => prev ? { ...prev, sent: true, sentAt: sentDate } : null);
+          showToast(`Invoice #${lastGeneratedInvoice.invoiceNumber} successfully dispatched to ${emailToSend}!`);
+          if (onAddActivity) {
+            onAddActivity(
+              'billing',
+              'Sent Invoice to Tenant',
+              `Staff dispatched Invoice #${lastGeneratedInvoice.invoiceNumber} to ${lastGeneratedInvoice.tenantName} (${emailToSend}).`
+            );
+          }
+        } else {
+          showToast(`Failed to send invoice: ${res.error || 'Unknown error'}`);
+        }
+      } else {
+        const res = await fetch(`/api/invoices/${encodeURIComponent(lastGeneratedInvoice.id)}/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipientEmail: emailToSend }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          const sentDate = data.sentToTenantAt || new Date().toISOString().split('T')[0];
+          setLastGeneratedInvoice(prev => prev ? { ...prev, sent: true, sentAt: sentDate } : null);
+          showToast(`Invoice #${lastGeneratedInvoice.invoiceNumber} successfully dispatched to ${emailToSend}!`);
+          if (onAddActivity) {
+            onAddActivity(
+              'billing',
+              'Sent Invoice to Tenant',
+              `Staff dispatched Invoice #${lastGeneratedInvoice.invoiceNumber} to ${lastGeneratedInvoice.tenantName} (${emailToSend}).`
+            );
+          }
+        } else {
+          showToast(`Failed to send invoice: ${data.error || 'Unknown error'}`);
+        }
+      }
+    } catch (err: any) {
+      showToast(`Error sending invoice: ${err.message || 'Network error'}`);
+    } finally {
+      setIsSendingToTenant(false);
     }
   };
 
@@ -622,18 +832,28 @@ export default function DocumentGeneratorView({
       <div className="bg-white p-4 rounded-2xl border border-brand-border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         {/* Toggle Mode */}
         <div className="flex items-center space-x-2">
-          <button
-            type="button"
-            onClick={() => setDocType('invoice')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-2 cursor-pointer ${
-              docType === 'invoice'
-                ? 'bg-brand-primary text-white shadow-xs'
-                : 'bg-brand-surface text-brand-secondary hover:text-brand-dark border border-brand-border'
-            }`}
-          >
-            <Receipt className="h-4 w-4" />
-            <span>Official Invoice Generator</span>
-          </button>
+          {canIssueInvoices ? (
+            <button
+              type="button"
+              onClick={() => setDocType('invoice')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-2 cursor-pointer ${
+                docType === 'invoice'
+                  ? 'bg-brand-primary text-white shadow-xs'
+                  : 'bg-brand-surface text-brand-secondary hover:text-brand-dark border border-brand-border'
+              }`}
+            >
+              <Receipt className="h-4 w-4" />
+              <span>Official Invoice Generator</span>
+            </button>
+          ) : (
+            <div 
+              title="Invoice issuance is managed by the Finance Department"
+              className="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 text-slate-400 border border-slate-200 flex items-center space-x-1.5 cursor-not-allowed select-none"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Invoicing (Finance Dept)</span>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setDocType('extension')}
@@ -677,19 +897,27 @@ export default function DocumentGeneratorView({
               </h4>
 
               <div className="space-y-1.5 text-xs">
-                <label className="block font-bold text-brand-stone">Select Resident Profile</label>
+                <div className="flex items-center justify-between">
+                  <label className="block font-bold text-brand-stone">Select Resident Profile</label>
+                  {isManualTenant && (
+                    <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                      Null / Manual Mode
+                    </span>
+                  )}
+                </div>
                 <select
                   value={selectedTenantId}
                   onChange={(e) => handleTenantChange(e.target.value)}
                   className="w-full bg-brand-surface border border-brand-border rounded-xl p-2.5 font-medium text-brand-dark focus:outline-none"
                 >
+                  <option value="none">-- None / Manual Entry (Custom Resident &amp; Values) --</option>
                   {tenants.map(t => (
                     <option key={t.id} value={t.id}>{t.name} &bull; Unit {t.roomNumber} ({t.building})</option>
                   ))}
                 </select>
               </div>
 
-              {selectedTenant && (
+              {selectedTenant ? (
                 <div className="p-3 bg-brand-surface rounded-xl border border-brand-border text-[11px] space-y-1 text-brand-secondary">
                   <div className="flex justify-between">
                     <span>Lease Period:</span>
@@ -703,6 +931,16 @@ export default function DocumentGeneratorView({
                     <span>Contact:</span>
                     <strong className="font-mono text-brand-dark">{selectedTenant.email}</strong>
                   </div>
+                </div>
+              ) : (
+                <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl text-[11px] space-y-1.5 text-amber-900">
+                  <div className="flex items-center space-x-1.5 font-bold">
+                    <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+                    <span>Null / Manual Entry Mode Active</span>
+                  </div>
+                  <p className="text-[10.5px] text-amber-800 leading-relaxed font-medium">
+                    No resident profile linked. Type custom resident name, room/unit, property location, dates, and line item values manually in the fields below.
+                  </p>
                 </div>
               )}
             </div>
@@ -1002,12 +1240,282 @@ export default function DocumentGeneratorView({
                   </div>
                 </div>
 
-                {/* Company & Bank Notice (Read-only reference) */}
-                <div className="p-3 bg-[#FAF8F5] rounded-xl border border-brand-border/60 text-[11px] space-y-1 text-brand-stone">
-                  <p className="font-bold text-brand-dark">Bank Details on Approved Template:</p>
-                  <p className="font-mono text-[10px]">
-                    {OFFICIAL_COMPANY_DETAILS.bank} &bull; IBAN: {OFFICIAL_COMPANY_DETAILS.iban} &bull; BIC: {OFFICIAL_COMPANY_DETAILS.bic}
-                  </p>
+                {/* 3. Company & Banking Profile Section (Editable with Confirmatory Button) */}
+                <div className="pt-2 border-t border-brand-border space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-brand-dark text-sm font-serif flex items-center space-x-1.5">
+                      <Landmark className="h-4 w-4 text-brand-primary" />
+                      <span>3. Company Profile &amp; Banking Details</span>
+                    </h4>
+                    {isCustomCompanyEnabled ? (
+                      <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full flex items-center space-x-1 border border-amber-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span>Custom Active</span>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] bg-emerald-50 text-emerald-800 font-bold px-2 py-0.5 rounded-full border border-emerald-200">
+                        Official Locked
+                      </span>
+                    )}
+                  </div>
+
+                  {!isCustomCompanyEnabled ? (
+                    <div className="p-3.5 bg-[#FAF8F5] rounded-xl border border-brand-border/80 space-y-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1 text-slate-700">
+                          <p className="font-bold text-brand-dark text-xs flex items-center space-x-1.5">
+                            <span>{companyDetails.name}</span>
+                            <span className="text-[10px] text-slate-500 font-normal">(Approved Standard)</span>
+                          </p>
+                          <p className="text-[11px] text-slate-600 leading-tight">
+                            {companyDetails.fullAddress} &bull; UID: {companyDetails.uidNr}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-600">
+                            {companyDetails.bank} &bull; IBAN: {companyDetails.iban} &bull; BIC: {companyDetails.bic}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-brand-border/60 flex items-center justify-between">
+                        <p className="text-[10.5px] text-slate-500 italic">
+                          Official corporate branding and Erste Bank account
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmModal(true)}
+                          className="px-3 py-1.5 bg-white border border-brand-primary text-brand-primary hover:bg-brand-primary hover:text-white rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-xs cursor-pointer"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          <span>Customize Company &amp; Bank</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-4 bg-amber-50/40 rounded-xl border border-amber-200/80 space-y-4 text-xs">
+                      <div className="flex items-center justify-between pb-2 border-b border-amber-200/60">
+                        <span className="text-[11px] font-bold text-amber-900 flex items-center space-x-1.5">
+                          <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+                          <span>Editable Entity, Logo &amp; Bank Information</span>
+                        </span>
+                        <div className="flex items-center space-x-2">
+                          <button
+                            type="button"
+                            onClick={handleResetToOfficialCompany}
+                            title="Reset all fields to official Seven Rocks defaults"
+                            className="text-[10.5px] text-slate-600 hover:text-slate-900 flex items-center space-x-1 font-semibold px-2 py-1 rounded bg-white/80 border border-slate-200 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reset Defaults</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDisableCustomCompany}
+                            title="Lock and revert to official Seven Rocks details"
+                            className="text-[10.5px] text-rose-700 hover:text-rose-900 flex items-center space-x-1 font-semibold px-2 py-1 rounded bg-rose-50 border border-rose-200 cursor-pointer"
+                          >
+                            <Lock className="h-3 w-3" />
+                            <span>Lock Standard</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Logo Customization */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-800 flex items-center space-x-1.5">
+                          <ImageIcon className="h-3.5 w-3.5 text-brand-primary" />
+                          <span>Company Logo</span>
+                        </label>
+                        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                          <div className="h-12 w-28 bg-white border border-brand-border rounded-lg p-1.5 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
+                            {companyDetails.logoUrl ? (
+                              <img src={companyDetails.logoUrl} alt="Custom Logo" className="max-h-full max-w-full object-contain" />
+                            ) : (
+                              <div className="flex items-center space-x-1 text-[9px] font-bold text-[#A4854E] uppercase">
+                                <SevenRocksLogo className="h-5 w-5 text-[#A4854E]" />
+                                <span>Official</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex-1 space-y-1.5 w-full">
+                            <div className="flex items-center space-x-2">
+                              <label className="px-2.5 py-1 bg-white border border-brand-border hover:bg-slate-50 text-slate-700 rounded-md text-[11px] font-bold cursor-pointer transition-colors shadow-2xs">
+                                <span>Upload Logo Image</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  onChange={handleLogoUpload}
+                                  className="hidden"
+                                />
+                              </label>
+                              {companyDetails.logoUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateCompanyDetail('logoUrl', '')}
+                                  className="text-[10px] text-slate-500 hover:text-rose-600 underline cursor-pointer"
+                                >
+                                  Use Official Logo
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="text"
+                              value={companyDetails.logoUrl}
+                              onChange={(e) => handleUpdateCompanyDetail('logoUrl', e.target.value)}
+                              placeholder="Or paste Logo Image URL (e.g. https://...)"
+                              className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-[11px] font-mono text-slate-800 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Company Name */}
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-1">Company Legal Name</label>
+                        <input
+                          type="text"
+                          value={companyDetails.name}
+                          onChange={(e) => handleUpdateCompanyDetail('name', e.target.value)}
+                          placeholder="e.g. SEVEN ROCKS GmbH"
+                          className="w-full bg-white border border-brand-border rounded-lg p-2 text-xs font-semibold text-slate-900 focus:outline-none"
+                        />
+                      </div>
+
+                      {/* Address & Contacts */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1">Address Line 1</label>
+                          <input
+                            type="text"
+                            value={companyDetails.addressLine1}
+                            onChange={(e) => handleUpdateCompanyDetail('addressLine1', e.target.value)}
+                            placeholder="Laaer Berg Straße 47A 1100"
+                            className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1">City &amp; Country</label>
+                          <input
+                            type="text"
+                            value={companyDetails.addressCity}
+                            onChange={(e) => handleUpdateCompanyDetail('addressCity', e.target.value)}
+                            placeholder="wien"
+                            className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1">Contact Email</label>
+                          <input
+                            type="email"
+                            value={companyDetails.email}
+                            onChange={(e) => handleUpdateCompanyDetail('email', e.target.value)}
+                            placeholder="sales@sevenrocksvienna.com"
+                            className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1">Info Email (Footer)</label>
+                          <input
+                            type="email"
+                            value={companyDetails.infoEmail}
+                            onChange={(e) => handleUpdateCompanyDetail('infoEmail', e.target.value)}
+                            placeholder="info@sevenrocksvienna.com"
+                            className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1">Phone Number</label>
+                          <input
+                            type="text"
+                            value={companyDetails.phone}
+                            onChange={(e) => handleUpdateCompanyDetail('phone', e.target.value)}
+                            placeholder="+31650258304"
+                            className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1">UID-Nr. / VAT ID</label>
+                          <input
+                            type="text"
+                            value={companyDetails.uidNr}
+                            onChange={(e) => handleUpdateCompanyDetail('uidNr', e.target.value)}
+                            placeholder="ATU83575105"
+                            className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs font-mono text-slate-800 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Bank Details */}
+                      <div className="pt-2 border-t border-amber-200/60 space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-800 flex items-center space-x-1.5">
+                          <Landmark className="h-3.5 w-3.5 text-brand-primary" />
+                          <span>Bank &amp; Settlement Account</span>
+                        </label>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-700 mb-1">Bank Name</label>
+                            <input
+                              type="text"
+                              value={companyDetails.bank}
+                              onChange={(e) => handleUpdateCompanyDetail('bank', e.target.value)}
+                              placeholder="ERSTE BANK..."
+                              className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-700 mb-1">Account Holder Name</label>
+                            <input
+                              type="text"
+                              value={companyDetails.accountName}
+                              onChange={(e) => handleUpdateCompanyDetail('accountName', e.target.value)}
+                              placeholder="Seven Rocks GmbH"
+                              className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-700 mb-1">IBAN</label>
+                            <input
+                              type="text"
+                              value={companyDetails.iban}
+                              onChange={(e) => handleUpdateCompanyDetail('iban', e.target.value)}
+                              placeholder="AT55..."
+                              className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs font-mono font-bold text-slate-900 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-700 mb-1">BIC / SWIFT</label>
+                            <input
+                              type="text"
+                              value={companyDetails.bic}
+                              onChange={(e) => handleUpdateCompanyDetail('bic', e.target.value)}
+                              placeholder="GIBAATWWXXX"
+                              className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs font-mono text-slate-800 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Tagline */}
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-1">Invoice Tagline (Footer)</label>
+                        <input
+                          type="text"
+                          value={companyDetails.tagline}
+                          onChange={(e) => handleUpdateCompanyDetail('tagline', e.target.value)}
+                          placeholder="Thank you for choosing Seven Rocks Vienna!"
+                          className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs italic text-slate-800 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1090,6 +1598,75 @@ export default function DocumentGeneratorView({
                 <Printer className="h-3.5 w-3.5 text-brand-stone" />
                 <span>Open System Print Dialog</span>
               </button>
+
+              {/* Send to Tenant Option (Admin explicitly decides when to send) */}
+              {docType === 'invoice' && (
+                <div className="pt-3 border-t border-brand-border space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-brand-stone uppercase tracking-wider flex items-center space-x-1.5">
+                      <Send className="h-3.5 w-3.5 text-brand-primary" />
+                      <span>Tenant Delivery Dispatch</span>
+                    </span>
+                    {lastGeneratedInvoice && (
+                      <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                        lastGeneratedInvoice.sent
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          : 'bg-amber-100 text-amber-900 border border-amber-300'
+                      }`}>
+                        {lastGeneratedInvoice.sent ? 'Dispatched' : 'Not Sent Yet'}
+                      </span>
+                    )}
+                  </div>
+
+                  {lastGeneratedInvoice ? (
+                    <div className={`p-3 rounded-xl border text-xs space-y-2 transition-all ${
+                      lastGeneratedInvoice.sent
+                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                        : 'bg-amber-50/70 border-amber-200 text-amber-950'
+                    }`}>
+                      <p className="text-[11px] leading-relaxed">
+                        {lastGeneratedInvoice.sent ? (
+                          <>
+                            Invoice <strong>#{lastGeneratedInvoice.invoiceNumber}</strong> was dispatched to <strong>{lastGeneratedInvoice.tenantEmail || 'tenant'}</strong> on {lastGeneratedInvoice.sentAt || 'today'}.
+                          </>
+                        ) : (
+                          <>
+                            Invoice <strong>#{lastGeneratedInvoice.invoiceNumber}</strong> was generated and saved to records. It has <strong>not</strong> been sent to the tenant. Click below to send:
+                          </>
+                        )}
+                      </p>
+
+                      <button
+                        type="button"
+                        disabled={isSendingToTenant}
+                        onClick={handleSendInvoiceToTenant}
+                        className={`w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-xs ${
+                          lastGeneratedInvoice.sent
+                            ? 'bg-white hover:bg-slate-50 text-slate-800 border border-slate-300'
+                            : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-emerald-700/20'
+                        }`}
+                      >
+                        {isSendingToTenant ? (
+                          <>
+                            <div className="h-3.5 w-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                            <span>Sending Email to Tenant...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-3.5 w-3.5" />
+                            <span>{lastGeneratedInvoice.sent ? 'Re-Send to Tenant' : 'Send to Tenant'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-brand-surface/60 border border-brand-border rounded-xl text-[11px] text-brand-stone space-y-1">
+                      <p className="font-semibold text-brand-dark">Decoupled Email Dispatch</p>
+                      <p>Invoices are not sent directly upon generation. Download &amp; generate first, then click &ldquo;Send to Tenant&rdquo; when approved.</p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1101,9 +1678,16 @@ export default function DocumentGeneratorView({
               <Eye className="h-4 w-4 text-brand-primary" />
               <span>Approved Template Live Render (Print Ready)</span>
             </span>
-            <span className="text-[10px] text-brand-stone bg-brand-surface border border-brand-border px-2 py-0.5 rounded font-mono">
-              A4 Standard Layout
-            </span>
+            <div className="flex items-center space-x-2">
+              {isCustomCompanyEnabled && (
+                <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded border border-amber-300">
+                  Custom Entity &amp; Bank Details
+                </span>
+              )}
+              <span className="text-[10px] text-brand-stone bg-brand-surface border border-brand-border px-2 py-0.5 rounded font-mono">
+                A4 Standard Layout
+              </span>
+            </div>
           </div>
 
           {/* Document Preview Sheet */}
@@ -1124,25 +1708,37 @@ export default function DocumentGeneratorView({
                   <div className="space-y-4 max-w-[280px]">
                     {/* Seven Rocks Logo & Brand Title */}
                     <div className="flex items-center space-x-2.5">
-                      <SevenRocksLogo className="h-10 w-10 text-[#A4854E]" />
-                      <div className="flex flex-col">
-                        <span className="font-serif text-lg tracking-[0.18em] font-bold text-[#A4854E] uppercase leading-tight">
-                          Seven Rocks
-                        </span>
-                        <span className="text-[7.5px] tracking-[0.25em] text-[#8C733E] uppercase font-sans font-semibold">
-                          Serviced Residences
-                        </span>
-                      </div>
+                      {companyDetails.logoUrl ? (
+                        <div className="flex items-center">
+                          <img 
+                            src={companyDetails.logoUrl} 
+                            alt={companyDetails.name} 
+                            className="h-10 w-auto max-w-[140px] object-contain" 
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <SevenRocksLogo className="h-10 w-10 text-[#A4854E]" />
+                          <div className="flex flex-col">
+                            <span className="font-serif text-lg tracking-[0.18em] font-bold text-[#A4854E] uppercase leading-tight">
+                              Seven Rocks
+                            </span>
+                            <span className="text-[7.5px] tracking-[0.25em] text-[#8C733E] uppercase font-sans font-semibold">
+                              Serviced Residences
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Company Details */}
                     <div className="text-[11px] leading-relaxed text-slate-800 space-y-0.5">
-                      <p className="font-bold text-slate-900">{OFFICIAL_COMPANY_DETAILS.name}</p>
-                      <p>{OFFICIAL_COMPANY_DETAILS.addressLine1}</p>
-                      <p>{OFFICIAL_COMPANY_DETAILS.addressCity}</p>
-                      <p><span className="font-semibold text-slate-700">E:</span> {OFFICIAL_COMPANY_DETAILS.email}</p>
-                      <p><span className="font-semibold text-slate-700">T:</span> {OFFICIAL_COMPANY_DETAILS.phone}</p>
-                      <p><span className="font-semibold text-slate-700">UID-Nr.:</span> {OFFICIAL_COMPANY_DETAILS.uidNr}</p>
+                      <p className="font-bold text-slate-900">{companyDetails.name}</p>
+                      <p>{companyDetails.addressLine1}</p>
+                      <p>{companyDetails.addressCity}</p>
+                      <p><span className="font-semibold text-slate-700">E:</span> {companyDetails.email}</p>
+                      <p><span className="font-semibold text-slate-700">T:</span> {companyDetails.phone}</p>
+                      <p><span className="font-semibold text-slate-700">UID-Nr.:</span> {companyDetails.uidNr}</p>
                     </div>
 
                     {/* Recipient "To" Section */}
@@ -1271,22 +1867,22 @@ export default function DocumentGeneratorView({
                       <tr>
                         <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Bank</td>
                         <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
-                        <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.bank}</td>
+                        <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{companyDetails.bank}</td>
                       </tr>
                       <tr>
                         <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>Account Name</td>
                         <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
-                        <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.accountName}</td>
+                        <td className="font-semibold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{companyDetails.accountName}</td>
                       </tr>
                       <tr>
                         <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>IBAN</td>
                         <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
-                        <td className="font-mono font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.iban}</td>
+                        <td className="font-mono font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{companyDetails.iban}</td>
                       </tr>
                       <tr>
                         <td className="font-medium text-slate-700" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none', width: '105px', whiteSpace: 'nowrap' }}>BIC</td>
                         <td className="text-slate-700 text-center" style={{ padding: '1.5px 4px', verticalAlign: 'top', border: 'none', width: '12px' }}>:</td>
-                        <td className="font-mono font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{OFFICIAL_COMPANY_DETAILS.bic}</td>
+                        <td className="font-mono font-bold text-slate-900" style={{ padding: '1.5px 0', verticalAlign: 'top', border: 'none' }}>{companyDetails.bic}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1295,25 +1891,25 @@ export default function DocumentGeneratorView({
                 {/* Footer Section: "Thank you for choosing Seven Rocks Vienna!" + Company/Bank footer */}
                 <div className="pt-8 space-y-3">
                   <p className="text-center text-xs font-semibold text-slate-900 italic">
-                    {OFFICIAL_COMPANY_DETAILS.tagline}
+                    {companyDetails.tagline}
                   </p>
 
                   <div className="grid grid-cols-3 gap-4 text-[9.5px] leading-relaxed text-slate-600 border-t border-slate-200 pt-3" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
                     <div>
-                      <p className="font-bold text-slate-900">{OFFICIAL_COMPANY_DETAILS.name}</p>
-                      <p>{OFFICIAL_COMPANY_DETAILS.fullAddress}</p>
-                      <p>{OFFICIAL_COMPANY_DETAILS.infoEmail}</p>
+                      <p className="font-bold text-slate-900">{companyDetails.name}</p>
+                      <p>{companyDetails.fullAddress}</p>
+                      <p>{companyDetails.infoEmail}</p>
                     </div>
 
                     <div>
-                      <p><span className="font-medium text-slate-700">USt:</span> {OFFICIAL_COMPANY_DETAILS.uidNr}</p>
-                      <p className="font-semibold text-slate-800">{OFFICIAL_COMPANY_DETAILS.bank}</p>
-                      <p>{OFFICIAL_COMPANY_DETAILS.accountName}</p>
+                      <p><span className="font-medium text-slate-700">USt:</span> {companyDetails.uidNr}</p>
+                      <p className="font-semibold text-slate-800">{companyDetails.bank}</p>
+                      <p>{companyDetails.accountName}</p>
                     </div>
 
                     <div>
-                      <p><span className="font-medium text-slate-700">IBAN:</span> {OFFICIAL_COMPANY_DETAILS.iban}</p>
-                      <p><span className="font-medium text-slate-700">BIC:</span> {OFFICIAL_COMPANY_DETAILS.bic}</p>
+                      <p><span className="font-medium text-slate-700">IBAN:</span> {companyDetails.iban}</p>
+                      <p><span className="font-medium text-slate-700">BIC:</span> {companyDetails.bic}</p>
                     </div>
                   </div>
                 </div>
@@ -1329,14 +1925,22 @@ export default function DocumentGeneratorView({
                 <div className="flex justify-between items-start border-b-2 border-slate-800 pb-5">
                   <div className="space-y-1">
                     <div className="flex items-center space-x-2">
-                      <SevenRocksLogo className="h-6 w-6 text-[#A4854E]" />
+                      {companyDetails.logoUrl ? (
+                        <img 
+                          src={companyDetails.logoUrl} 
+                          alt={companyDetails.name} 
+                          className="h-6 w-auto max-w-[100px] object-contain" 
+                        />
+                      ) : (
+                        <SevenRocksLogo className="h-6 w-6 text-[#A4854E]" />
+                      )}
                       <h1 className="font-serif text-lg font-bold text-slate-900 tracking-wide">
-                        {OFFICIAL_COMPANY_DETAILS.name}
+                        {companyDetails.name}
                       </h1>
                     </div>
                     <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                      {OFFICIAL_COMPANY_DETAILS.fullAddress} &bull; UID: {OFFICIAL_COMPANY_DETAILS.uidNr}<br />
-                      {OFFICIAL_COMPANY_DETAILS.email} &bull; Tel: {OFFICIAL_COMPANY_DETAILS.phone}
+                      {companyDetails.fullAddress} &bull; UID: {companyDetails.uidNr}<br />
+                      {companyDetails.email} &bull; Tel: {companyDetails.phone}
                     </p>
                   </div>
 
@@ -1354,13 +1958,13 @@ export default function DocumentGeneratorView({
                 <div className="grid grid-cols-2 gap-4 text-xs">
                   <div className="p-3 bg-slate-50 rounded-lg border border-slate-100 space-y-0.5">
                     <span className="text-[9px] uppercase font-bold text-slate-400">RESIDENT DETAILS</span>
-                    <p className="font-bold text-slate-900 text-sm">{selectedTenant?.name}</p>
-                    <p className="text-slate-600 font-mono text-[11px]">{selectedTenant?.email}</p>
-                    <p className="text-slate-600 font-mono text-[11px]">{selectedTenant?.phone}</p>
+                    <p className="font-bold text-slate-900 text-sm">{selectedTenant?.name || metadata.tenantName || 'Resident'}</p>
+                    <p className="text-slate-600 font-mono text-[11px]">{selectedTenant?.email || metadata.tenantEmail || '—'}</p>
+                    <p className="text-slate-600 font-mono text-[11px]">{selectedTenant?.phone || metadata.tenantPhone || '—'}</p>
                   </div>
                   <div className="p-3 bg-slate-50 rounded-lg border border-slate-100 space-y-0.5">
                     <span className="text-[9px] uppercase font-bold text-slate-400">ALLOCATED PREMISES</span>
-                    <p className="font-bold text-slate-900 text-sm">Unit {selectedTenant?.roomNumber}</p>
+                    <p className="font-bold text-slate-900 text-sm">Unit {selectedTenant?.roomNumber || metadata.accommodation || '—'}</p>
                     <p className="text-slate-600">{selectedTenant?.building || 'Main Complex'}</p>
                     <p className="text-slate-500 text-[10px]">Seven Rocks Vienna Portfolio</p>
                   </div>
@@ -1373,7 +1977,7 @@ export default function DocumentGeneratorView({
                       Addendum to Residential Lease Agreement
                     </h4>
                     <p className="text-slate-600 text-[11px] leading-relaxed">
-                      This addendum formally extends the residential lease term executed between <strong>{OFFICIAL_COMPANY_DETAILS.name}</strong> (&quot;Landlord&quot;) and <strong>{selectedTenant?.name}</strong> (&quot;Resident&quot;) for the premises referenced above.
+                      This addendum formally extends the residential lease term executed between <strong>{companyDetails.name}</strong> (&quot;Landlord&quot;) and <strong>{selectedTenant?.name || metadata.tenantName || 'Resident'}</strong> (&quot;Resident&quot;) for the premises referenced above.
                     </p>
                   </div>
 
@@ -1409,7 +2013,7 @@ export default function DocumentGeneratorView({
                   <div>
                     <p className="font-bold text-slate-400 uppercase tracking-wider mb-8">AUTHORIZED LANDLORD SIGNATURE</p>
                     <div className="border-t border-slate-400 pt-1 flex justify-between">
-                      <span className="font-serif italic font-bold text-slate-800">{OFFICIAL_COMPANY_DETAILS.name}</span>
+                      <span className="font-serif italic font-bold text-slate-800">{companyDetails.name}</span>
                       <span className="text-slate-400 font-mono">{defaultIssueDate}</span>
                     </div>
                   </div>
@@ -1428,6 +2032,59 @@ export default function DocumentGeneratorView({
         </div>
 
       </div>
+
+      {/* Confirmatory Modal to Enable Custom Company & Banking Details */}
+      {showConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-brand-border space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-start space-x-3.5">
+              <div className="p-3 bg-amber-100 rounded-xl text-amber-700 shrink-0">
+                <ShieldAlert className="h-6 w-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-900 font-serif">
+                  Customize Company &amp; Banking Details?
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  By standard protocol, invoices are issued under official <strong>SEVEN ROCKS GmbH</strong> corporate credentials, registered Vienna address, and Erste Bank routing information.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs text-slate-700">
+              <p className="font-semibold text-slate-900">Enabling custom fields allows you to edit:</p>
+              <ul className="list-disc list-inside space-y-1 text-slate-600 pl-1">
+                <li>Company Logo (Upload custom image or URL)</li>
+                <li>Company Legal Entity Name</li>
+                <li>Registered Address, Emails, Phone &amp; UID-Nr</li>
+                <li>Bank Name, Account Holder, IBAN &amp; BIC</li>
+              </ul>
+            </div>
+
+            <div className="flex items-center justify-end space-x-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowConfirmModal(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+              >
+                Cancel / Keep Standard
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCustomCompanyEnabled(true);
+                  setShowConfirmModal(false);
+                  showToast('Custom company & banking details enabled');
+                }}
+                className="px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>Confirm &amp; Enable Custom Editing</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

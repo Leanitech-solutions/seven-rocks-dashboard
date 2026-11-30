@@ -70,17 +70,13 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
   const [signUpEmail, setSignUpEmail] = useState('');
   const [signUpPassword, setSignUpPassword] = useState('');
   const [signUpPhone, setSignUpPhone] = useState('');
-  const [signUpPropertyType, setSignUpPropertyType] = useState('Co-Living');
+  const [signUpPropertyType, setSignUpPropertyType] = useState('Small Studio 29m2');
   const [signUpPropertyLocation, setSignUpPropertyLocation] = useState('Seven Rocks');
   const [signUpCheckIn, setSignUpCheckIn] = useState(getDefaultCheckInDate);
   const [signUpCheckOut, setSignUpCheckOut] = useState(getDefaultCheckOutDate);
-  const [idFile, setIdFile] = useState<File | null>(null);
-  const [idFileName, setIdFileName] = useState('');
   const [signUpSuccess, setSignUpSuccess] = useState(false);
   const [registeredTenantId, setRegisteredTenantId] = useState('');
   const [openTermsModal, setOpenTermsModal] = useState<'gdpr' | 'terms' | 'security' | null>(null);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleResidentSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -175,14 +171,6 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setIdFile(file);
-      setIdFileName(file.name);
-    }
-  };
-
   const handleSignUpSubmit = async (e: FormEvent) => {
     e.preventDefault();
     
@@ -193,11 +181,6 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
 
     if (signUpPassword.trim().length < 8) {
       showToast("Password must be at least 8 characters long.", 'error');
-      return;
-    }
-
-    if (!idFileName) {
-      showToast("An official ID Card or Passport upload is required to request suite allocation.", 'error');
       return;
     }
 
@@ -231,13 +214,18 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
           phone: signUpPhone.trim(),
           roomNumber: '',
           propertyType: signUpPropertyType.trim(),
-          propertyLocation: signUpPropertyLocation.trim() || 'Seven Rocks',
+          propertyLocation: 'Seven Rocks',
+          building: 'Seven Rocks',
           leaseStart: signUpCheckIn,
           leaseEnd: signUpCheckOut,
           contractLengthMonths: leaseMonths,
           rentAmount: String(rent),
           depositAmount: String(deposit),
-          idDocumentUrl: idFileName,
+          idDocumentUrl: null,
+          idVerificationStatus: 'pending',
+          contractUrl: null,
+          contractFileName: null,
+          contractVerified: false,
           status: 'pending',
           depositStatus: 'Pending',
           hasExtraPerson: false,
@@ -265,12 +253,10 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
     setSignUpEmail('');
     setSignUpPassword('');
     setSignUpPhone('');
-    setSignUpPropertyType('Co-Living');
+    setSignUpPropertyType('Small Studio 29m2');
     setSignUpPropertyLocation('Seven Rocks');
     setSignUpCheckIn(getDefaultCheckInDate());
     setSignUpCheckOut(getDefaultCheckOutDate());
-    setIdFile(null);
-    setIdFileName('');
     setSignUpSuccess(false);
     setIsSigningUp(false);
   };
@@ -293,7 +279,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
           </div>
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-brand-dark font-serif">Seven Rocks</h1>
-            <p className="text-[10px] text-brand-stone font-semibold uppercase tracking-widest mt-0.5">Premium Co-Living & Suite Operations</p>
+            <p className="text-[10px] text-brand-stone font-semibold uppercase tracking-widest mt-0.5">Seven Rocks GmbH Suite Operations</p>
           </div>
         </div>
         <div className="hidden sm:flex items-center space-x-2 text-xs text-brand-secondary font-medium">
@@ -332,7 +318,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                   <div className="flex items-start space-x-2.5">
                     <span className="h-5 w-5 bg-[#DED9CF] text-brand-primary font-bold rounded-lg flex items-center justify-center shrink-0 text-[10px]">2</span>
                     <p className="text-brand-secondary font-medium mt-0.5">
-                      <strong className="text-brand-dark">ID Document Audit:</strong> Your uploaded document <code className="font-mono text-[10px] font-bold text-brand-primary">{idFileName}</code> is awaiting administrative verification.
+                      <strong className="text-brand-dark">Contract & Verification:</strong> Your lease agreement and identity verification will be coordinated directly with management.
                     </p>
                   </div>
                 </div>
@@ -365,7 +351,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
               <div className="flex justify-between items-center border-b border-brand-border pb-3">
                 <div>
                   <h3 className="font-bold text-brand-dark text-lg font-serif">Apply for Resident Portal</h3>
-                  <p className="text-[10px] text-brand-stone">Complete credentials and upload ID to trigger suite assignment</p>
+                  <p className="text-[10px] text-brand-stone">Complete registration details to create your resident account</p>
                 </div>
                 <button
                   type="button"
@@ -441,23 +427,21 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                       onChange={(e) => setSignUpPropertyType(e.target.value)}
                       className="w-full bg-brand-surface border border-brand-border rounded-xl py-2.5 px-3.5 text-xs font-semibold text-brand-dark focus:outline-none"
                     >
-                      <option value="Co-Living">Co-Living</option>
-                      <option value="Apartment">Apartment</option>
-                      <option value="Penthouse">Penthouse</option>
-                      <option value="Suite">Suite</option>
-                      <option value="Studio">Studio</option>
-                      <option value="Room">Room</option>
-                      <option value="Other">Other</option>
+                      <option value="Small Studio 29m2">Small Studio 29m2</option>
+                      <option value="Standard Studio 33m2">Standard Studio 33m2</option>
+                      <option value="Large Studio 38m2">Large Studio 38m2</option>
+                      <option value="1BR Suite 44m2">1BR Suite 44m2</option>
+                      <option value="2BR Family Suite 64m2">2BR Family Suite 64m2</option>
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">Property Location (Optional)</label>
+                    <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">Property Location</label>
                     <input
                       type="text"
-                      placeholder="e.g. Seven Rocks"
-                      value={signUpPropertyLocation}
-                      onChange={(e) => setSignUpPropertyLocation(e.target.value)}
-                      className="w-full bg-brand-surface border border-brand-border rounded-xl py-2.5 px-3.5 text-xs font-semibold text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                      value="Seven Rocks"
+                      readOnly
+                      disabled
+                      className="w-full bg-slate-100 border border-brand-border rounded-xl py-2.5 px-3.5 text-xs font-semibold text-brand-stone cursor-not-allowed"
                     />
                   </div>
                 </div>
@@ -493,34 +477,6 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                       onChange={(e) => setSignUpCheckOut(e.target.value)}
                       className="w-full bg-brand-surface border border-brand-border rounded-xl py-2.5 px-3.5 text-xs font-semibold text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary font-mono"
                     />
-                  </div>
-                </div>
-
-                {/* File Upload ID Card */}
-                <div className="space-y-1">
-                  <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">Official ID / Passport Document *</label>
-                  <div className="p-4 bg-brand-surface border border-dashed border-brand-border rounded-2xl text-center space-y-2.5 relative">
-                    <input
-                      type="file"
-                      ref={fileInputRef}
-                      required
-                      accept=".pdf,.png,.jpg,.jpeg"
-                      onChange={handleFileChange}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                    />
-                    
-                    {idFileName ? (
-                      <div className="flex items-center justify-center space-x-2 text-brand-primary">
-                        <CheckCircle2 className="h-5 w-5" />
-                        <span className="text-xs font-bold truncate max-w-xs">{idFileName}</span>
-                      </div>
-                    ) : (
-                      <div className="space-y-1">
-                        <Upload className="h-6 w-6 text-brand-stone mx-auto" />
-                        <p className="text-xs font-semibold text-brand-secondary">Choose file or drag ID Card PDF</p>
-                        <p className="text-[9px] text-brand-stone font-medium">Accepts PDF, PNG, JPG (Max 5MB)</p>
-                      </div>
-                    )}
                   </div>
                 </div>
               </div>
@@ -836,7 +792,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
 
       {/* Footer */}
       <div className="max-w-7xl mx-auto w-full z-10 flex flex-col sm:flex-row items-center justify-between pt-8 border-t border-brand-border/60 text-[10px] text-brand-stone font-semibold uppercase tracking-wider gap-4">
-        <span>© 2026 Seven Rocks Co-Living GmbH. All rights reserved.</span>
+        <span>© 2026 Seven Rocks GmbH. All rights reserved.</span>
         <div className="flex space-x-6">
           <button 
             type="button" 
@@ -888,7 +844,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
               {openTermsModal === 'gdpr' && (
                 <>
                   <p>
-                    Seven Rocks Co-Living is fully compliant with the European Union General Data Protection Regulation (GDPR) (Regulation (EU) 2016/679). We implement highest security parameters for resident data privacy.
+                    Seven Rocks GmbH is fully compliant with the European Union General Data Protection Regulation (GDPR) (Regulation (EU) 2016/679). We implement highest security parameters for resident data privacy.
                   </p>
                   <div className="space-y-3 bg-white p-4 rounded-xl border border-brand-border">
                     <div className="flex items-start space-x-2">
@@ -935,7 +891,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                     <div className="flex items-start space-x-2">
                       <CheckCircle2 className="h-4 w-4 text-brand-primary mt-0.5 shrink-0" />
                       <div>
-                        <strong className="text-brand-dark block">Co-Living Respect & Noise Policies</strong>
+                        <strong className="text-brand-dark block">Seven Rocks GmbH Respect & Noise Policies</strong>
                         <span>Residents agree to observe strict quiet hours between 22:00 (10 PM) and 07:00 (7 AM) and maintain common luxury kitchens with maximum sanitation standards.</span>
                       </div>
                     </div>

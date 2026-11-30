@@ -22,6 +22,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (body.department !== undefined) {
       updateData.department = body.department;
     }
+    if (body.role !== undefined) {
+      updateData.role = body.role;
+    }
     if (body.fullName) {
       updateData.fullName = body.fullName;
     }

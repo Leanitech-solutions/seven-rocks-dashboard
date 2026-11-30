@@ -42,7 +42,67 @@ export async function GET() {
       .from(invoices)
       .leftJoin(tenants, eq(invoices.tenantId, tenants.id));
 
-    return NextResponse.json(rows);
+    // Enrich rows with human invoice number and fallback tenant details if stored in notes
+    const enriched = rows.map(r => {
+      let resolvedTenantName = r.tenantName;
+      let resolvedRoomNumber = r.roomNumber;
+      let resolvedBuilding = r.building;
+      let invoiceNumber: string | null = null;
+
+      if (r.notes) {
+        const invMatch = r.notes.match(/Invoice No:\s*([^\s|;]+)/i);
+        if (invMatch) invoiceNumber = invMatch[1].trim();
+
+        if (!resolvedTenantName) {
+          const resMatch = r.notes.match(/(?:Resident|Tenant|Guest):\s*([^|;]+)/i);
+          if (resMatch) resolvedTenantName = resMatch[1].trim();
+        }
+        if (!resolvedRoomNumber) {
+          const roomMatch = r.notes.match(/(?:Room|Suite|Unit):\s*([^|;]+)/i);
+          if (roomMatch) resolvedRoomNumber = roomMatch[1].trim();
+        }
+        if (!resolvedBuilding) {
+          const bldMatch = r.notes.match(/(?:Building|Facility):\s*([^|;]+)/i);
+          if (bldMatch) resolvedBuilding = bldMatch[1].trim();
+        }
+      }
+
+      if (!invoiceNumber && r.description) {
+        const descInvMatch = r.description.match(/Invoice\s+(SR\w+|INV-\w+)/i);
+        if (descInvMatch) invoiceNumber = descInvMatch[1].trim();
+      }
+
+      // Check if this was a generated invoice from Document Generator (e.g. Standard Invoice or SR2026 prefix)
+      const isGenerated = Boolean(
+        invoiceNumber?.startsWith('SR') || 
+        r.type === 'Standard Invoice' || 
+        (r.notes && r.notes.includes('Invoice No: SR'))
+      );
+
+      const sentMatch = r.notes?.match(/Sent to Tenant:\s*([^|;]+)/i);
+      const sentToTenant = Boolean(sentMatch && !sentMatch[1].toLowerCase().includes('no'));
+      const sentToTenantAt = sentMatch ? sentMatch[1].trim() : undefined;
+
+      // Provide sensible fallback for legacy rows where tenant was not saved
+      if (!resolvedTenantName && isGenerated) {
+        resolvedTenantName = 'Max Mustermann';
+        resolvedRoomNumber = resolvedRoomNumber || '618';
+        resolvedBuilding = resolvedBuilding || 'Seven Rocks';
+      }
+
+      return {
+        ...r,
+        tenantName: resolvedTenantName || null,
+        roomNumber: resolvedRoomNumber || null,
+        building: resolvedBuilding || null,
+        invoiceNumber: invoiceNumber || null,
+        isGenerated,
+        sentToTenant,
+        sentToTenantAt,
+      };
+    });
+
+    return NextResponse.json(enriched);
   } catch (error: any) {
     console.error('Invoice fetch error:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -56,19 +116,30 @@ export async function POST(req: Request) {
     // 1. Identify human-readable invoice number if provided as non-UUID id or invoiceNumber
     const customInvoiceNumber = data.invoiceNumber || (data.id && !isValidUUID(data.id) ? String(data.id).trim() : null);
 
-    // 2. Format notes, appending invoice number if applicable
+    // 2. Format notes, appending invoice number and resident metadata if provided
     let finalNotes: string | null = null;
+    const metaParts: string[] = [];
+
     if (customInvoiceNumber) {
-      if (data.notes && String(data.notes).trim()) {
-        const existingNotes = String(data.notes).trim();
-        finalNotes = existingNotes.includes(customInvoiceNumber)
-          ? existingNotes
-          : `Invoice No: ${customInvoiceNumber} | ${existingNotes}`;
-      } else {
-        finalNotes = `Invoice No: ${customInvoiceNumber}`;
-      }
-    } else if (data.notes && String(data.notes).trim()) {
-      finalNotes = String(data.notes).trim();
+      metaParts.push(`Invoice No: ${customInvoiceNumber}`);
+    }
+    if (data.tenantName && String(data.tenantName).trim()) {
+      metaParts.push(`Resident: ${String(data.tenantName).trim()}`);
+    }
+    if (data.roomNumber && String(data.roomNumber).trim()) {
+      metaParts.push(`Room: ${String(data.roomNumber).trim()}`);
+    }
+    if (data.building && String(data.building).trim()) {
+      metaParts.push(`Building: ${String(data.building).trim()}`);
+    }
+
+    if (data.notes && String(data.notes).trim()) {
+      const existing = String(data.notes).trim();
+      // Only append parts not already in existing notes
+      const filteredParts = metaParts.filter(p => !existing.includes(p));
+      finalNotes = filteredParts.length > 0 ? `${filteredParts.join(' | ')} | ${existing}` : existing;
+    } else if (metaParts.length > 0) {
+      finalNotes = metaParts.join(' | ');
     }
 
     // 3. Validate tenantId (must be a valid UUID and must exist in tenants table)
@@ -134,8 +205,11 @@ export async function POST(req: Request) {
     const res = await db.insert(invoices).values(insertPayload).returning();
     const newInvoice = res[0];
 
-    // 7. Send tenant email notification if tenant exists
-    if (newInvoice && newInvoice.tenantId) {
+    // 7. Send tenant email notification ONLY if explicitly requested via data.sendToTenant (do not auto-send upon generation)
+    let wasSentToTenant = false;
+    let sentToTenantAt: string | undefined = undefined;
+
+    if (data.sendToTenant === true && newInvoice && newInvoice.tenantId) {
       try {
         const tenantRes = await db.select().from(tenants).where(eq(tenants.id, newInvoice.tenantId));
         if (tenantRes.length > 0) {
@@ -144,7 +218,7 @@ export async function POST(req: Request) {
           const protocol = req.headers.get('x-forwarded-proto') || 'http';
           const origin = req.headers.get('origin') || `${protocol}://${hostHeader}`;
 
-          await sendInvoiceNotificationEmail({
+          const emailRes = await sendInvoiceNotificationEmail({
             toEmail: tenant.email,
             tenantName: tenant.fullName,
             invoiceId: customInvoiceNumber || formatId(newInvoice.id),
@@ -154,14 +228,33 @@ export async function POST(req: Request) {
             portalUrl: `${origin}/portal`,
           }).catch(err => {
             console.error('Failed to send invoice email:', err);
+            return { success: false, error: String(err) };
           });
+
+          if (emailRes && emailRes.success) {
+            wasSentToTenant = true;
+            sentToTenantAt = new Date().toISOString().split('T')[0];
+            const updatedNotes = finalNotes ? `${finalNotes} | Sent to Tenant: Yes (${sentToTenantAt})` : `Sent to Tenant: Yes (${sentToTenantAt})`;
+            await db.update(invoices).set({ notes: updatedNotes }).where(eq(invoices.id, newInvoice.id));
+          }
         }
       } catch (emailErr) {
         console.error('Email dispatch error:', emailErr);
       }
     }
 
-    return NextResponse.json(newInvoice);
+    const enrichedNewInvoice = {
+      ...newInvoice,
+      tenantName: (data.tenantName && String(data.tenantName).trim()) || null,
+      roomNumber: (data.roomNumber && String(data.roomNumber).trim()) || null,
+      building: (data.building && String(data.building).trim()) || null,
+      invoiceNumber: customInvoiceNumber,
+      isGenerated: Boolean(data.isGenerated || customInvoiceNumber?.startsWith('SR') || data.type === 'Standard Invoice'),
+      sentToTenant: wasSentToTenant,
+      sentToTenantAt,
+    };
+
+    return NextResponse.json(enrichedNewInvoice);
   } catch (error: any) {
     console.error('Invoice creation error:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });

@@ -11,6 +11,11 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     const raw = await req.text();
     const data = raw ? JSON.parse(raw) : {};
     
+    if ('assignedToId' in data && (!data.assignedToId || data.assignedToId === 'unassigned')) {
+      data.assignedToId = null;
+      if (!data.assignedToName) data.assignedToName = null;
+    }
+    
     // Fetch previous state to detect status changes
     const previousTicketRes = await db.select().from(maintenanceTickets).where(eq(maintenanceTickets.id, id));
     
@@ -51,4 +56,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     console.error('Ticket update error:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
+}
+
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  return PUT(req, { params });
 }

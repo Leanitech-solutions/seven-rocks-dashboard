@@ -10,27 +10,50 @@ export async function middleware(req: NextRequest) {
 
   // Protect Admin Dashboard routes (/dashboard/*)
   if (pathname.startsWith('/dashboard')) {
-    if (!session || (session.role !== 'admin' && session.role !== 'super_admin')) {
+    const isStaffRole = session && ['admin', 'super_admin', 'operations', 'finance'].includes(session.role);
+    if (!isStaffRole) {
       const loginUrl = new URL('/', req.url);
       loginUrl.searchParams.set('error', 'unauthorized');
       return NextResponse.redirect(loginUrl);
     }
 
     // Department-based route protection (skip for super_admin)
-    if (session.role === 'admin') {
-      const departmentRouteMap: Record<string, string> = {
-        '/dashboard/tenants': 'tenants',
-        '/dashboard/notifications': 'notifications',
-        '/dashboard/addons': 'addons',
-        '/dashboard/housekeeping': 'housekeeping',
-        '/dashboard/billing': 'billing',
-      };
-
+    if (session.role !== 'super_admin') {
+      const isOperations = session.role === 'operations' || (Array.isArray(session.department) && session.department.includes('operations'));
+      const isFinance = session.role === 'finance' || (Array.isArray(session.department) && (session.department.includes('finance') || session.department.includes('billing')));
       const departments = Array.isArray(session.department) ? session.department : [];
 
-      for (const [route, dept] of Object.entries(departmentRouteMap)) {
-        if (pathname.startsWith(route) && !departments.includes(dept)) {
+      // Financing / Billing route: Operation Department does all except financing
+      if (pathname.startsWith('/dashboard/billing')) {
+        if (!isFinance) {
           return NextResponse.redirect(new URL('/dashboard', req.url));
+        }
+      }
+
+      // If user is operations: they have access to all operational routes
+      if (isOperations) {
+        if (pathname.startsWith('/dashboard/billing') && !isFinance) {
+          return NextResponse.redirect(new URL('/dashboard', req.url));
+        }
+      } else if (isFinance && session.role === 'finance') {
+        const financeAllowed = ['/dashboard/billing', '/dashboard/documents', '/dashboard', '/dashboard/verification', '/dashboard/admins'];
+        const isAllowed = financeAllowed.some(r => pathname === r || pathname.startsWith(r + '/'));
+        if (!isAllowed) {
+          return NextResponse.redirect(new URL('/dashboard/billing', req.url));
+        }
+      } else {
+        const departmentRouteMap: Record<string, string> = {
+          '/dashboard/tenants': 'tenants',
+          '/dashboard/notifications': 'notifications',
+          '/dashboard/addons': 'addons',
+          '/dashboard/housekeeping': 'housekeeping',
+          '/dashboard/billing': 'billing',
+        };
+
+        for (const [route, dept] of Object.entries(departmentRouteMap)) {
+          if (pathname.startsWith(route) && !departments.includes(dept)) {
+            return NextResponse.redirect(new URL('/dashboard', req.url));
+          }
         }
       }
     }
@@ -47,7 +70,7 @@ export async function middleware(req: NextRequest) {
 
   // If already authenticated and visiting login page ('/'), redirect to appropriate portal
   if (pathname === '/') {
-    if (session?.role === 'admin' || session?.role === 'super_admin') {
+    if (['admin', 'super_admin', 'operations', 'finance'].includes(session?.role as string)) {
       return NextResponse.redirect(new URL('/dashboard', req.url));
     }
     if (session?.role === 'tenant') {

@@ -2,9 +2,10 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { tenants } from '../../../server/schema';
 import bcrypt from 'bcryptjs';
-import { eq } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { sendTenantOnboardingEmail } from '../../../lib/email';
 import crypto from 'crypto';
+import { sanitizeTenantPii, PII_WIPED_LABEL, isPiiOlderThan48Hours } from '../../../lib/pii';
 
 import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
 import { cookies } from 'next/headers';
@@ -18,8 +19,28 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  // Auto-enforce 48h PII wipe in DB for any records older than 48h that have not been wiped yet
+  try {
+    const expiredCutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await db.update(tenants).set({
+      idDocumentUrl: PII_WIPED_LABEL,
+      idVerificationStatus: 'reviewed',
+      piiWipedAt: new Date(),
+    }).where(
+      and(
+        sql`${tenants.createdAt} <= ${expiredCutoff}`,
+        sql`${tenants.idDocumentUrl} IS NOT NULL`,
+        sql`${tenants.idDocumentUrl} != ${PII_WIPED_LABEL}`,
+        sql`${tenants.idDocumentUrl} != ''`
+      )
+    );
+  } catch (err) {
+    console.error('Error auto-wiping expired tenant PII in DB:', err);
+  }
+
   const allTenants = await db.select().from(tenants);
-  return NextResponse.json(allTenants);
+  const sanitizedTenants = allTenants.map(t => sanitizeTenantPii(t));
+  return NextResponse.json(sanitizedTenants);
 }
 
 export async function POST(req: Request) {
@@ -54,6 +75,7 @@ export async function POST(req: Request) {
     data.onboardingToken = token;
     data.onboardingTokenExpiresAt = expiresAt;
     data.onboardingCompleted = false;
+    data.propertyLocation = 'Seven Rocks';
 
     const res = await db.insert(tenants).values(data).returning();
     const createdTenant = res[0];

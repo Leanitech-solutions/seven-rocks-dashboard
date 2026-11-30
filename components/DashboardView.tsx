@@ -1,3 +1,4 @@
+import { useState, useEffect } from 'react';
 import { 
   Users, 
   DoorOpen, 
@@ -43,6 +44,23 @@ export default function DashboardView({
   const openTickets = tickets.filter(t => t.status !== 'Resolved');
   const pendingAddOns = addOnRequests.filter(r => r.status === 'Pending');
   const pendingDeskInvoices = invoices.filter(i => i.status === 'Desk Payment Requested');
+
+  const [canAccessFinancing, setCanAccessFinancing] = useState(true);
+
+  useEffect(() => {
+    fetch('/api/me')
+      .then(r => r.json())
+      .then(data => {
+        if (data.user) {
+          const role = data.user.role;
+          const depts = Array.isArray(data.user.department) ? data.user.department : [];
+          const isSuperAdmin = role === 'super_admin';
+          const isFinance = role === 'finance' || depts.includes('finance') || depts.includes('billing');
+          setCanAccessFinancing(isSuperAdmin || isFinance);
+        }
+      })
+      .catch(() => {});
+  }, []);
   
   // Financial numbers
   const totalRent = activeTenants.reduce((sum, t) => sum + t.monthlyRent, 0);
@@ -64,22 +82,34 @@ export default function DashboardView({
   // Real-time Property type capacity configuration
   const propertyTypesList = [
     {
-      id: 'coliving',
-      name: 'Co-Living Suites',
-      capacity: 45,
-      filter: (t: Tenant) => (t.building?.toLowerCase() || '').includes('co-living') && !(t.roomNumber?.toLowerCase() || '').includes('studio'),
+      id: 'small_studio',
+      name: 'Small Studio 29m2',
+      capacity: 25,
+      filter: (t: Tenant) => (t.propertyType || '').toLowerCase().includes('small studio') || (t.propertyType || '').toLowerCase().includes('29m2'),
     },
     {
-      id: 'apartment',
-      name: 'Private Apartments',
+      id: 'standard_studio',
+      name: 'Standard Studio 33m2',
       capacity: 35,
-      filter: (t: Tenant) => (t.roomNumber?.toLowerCase() || '').includes('apt') && !(t.building?.toLowerCase() || '').includes('co-living'),
+      filter: (t: Tenant) => (t.propertyType || '').toLowerCase().includes('standard studio') || (t.propertyType || '').toLowerCase().includes('33m2') || (!t.propertyType && (t.roomNumber || '').toLowerCase().includes('studio')),
     },
     {
-      id: 'studio',
-      name: 'Compact Studios',
+      id: 'large_studio',
+      name: 'Large Studio 38m2',
       capacity: 20,
-      filter: (t: Tenant) => (t.roomNumber?.toLowerCase() || '').includes('studio'),
+      filter: (t: Tenant) => (t.propertyType || '').toLowerCase().includes('large studio') || (t.propertyType || '').toLowerCase().includes('38m2'),
+    },
+    {
+      id: '1br_suite',
+      name: '1BR Suite 44m2',
+      capacity: 15,
+      filter: (t: Tenant) => (t.propertyType || '').toLowerCase().includes('1br') || (t.propertyType || '').toLowerCase().includes('44m2') || ((t.propertyType || '').toLowerCase().includes('suite') && !(t.propertyType || '').toLowerCase().includes('family')),
+    },
+    {
+      id: '2br_family_suite',
+      name: '2BR Family Suite 64m2',
+      capacity: 10,
+      filter: (t: Tenant) => (t.propertyType || '').toLowerCase().includes('2br') || (t.propertyType || '').toLowerCase().includes('family') || (t.propertyType || '').toLowerCase().includes('64m2') || (t.propertyType || '').toLowerCase().includes('penthouse'),
     },
   ];
 
@@ -139,7 +169,7 @@ export default function DashboardView({
       </div>
 
       {/* Front Desk Settlement Review Alert Banner */}
-      {pendingDeskInvoices.length > 0 && (
+      {pendingDeskInvoices.length > 0 && canAccessFinancing && (
         <div className="bg-amber-50 border border-amber-300 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs animate-fade-in">
           <div className="flex items-center space-x-3.5">
             <div className="p-3 bg-amber-100 text-amber-900 rounded-xl shrink-0 border border-amber-300">
@@ -323,7 +353,10 @@ export default function DashboardView({
                         <div className="w-full bg-brand-surface rounded-full h-1.5 overflow-hidden relative border border-brand-border/40">
                           <div 
                             className={`h-full rounded-full transition-all duration-1000 ease-out ${
-                              type.id === 'coliving' ? 'bg-natural-olive' : type.id === 'apartment' ? 'bg-natural-orange' : 'bg-natural-sage'
+                              type.id === 'small_studio' ? 'bg-natural-olive' : 
+                              type.id === 'standard_studio' ? 'bg-emerald-600' : 
+                              type.id === 'large_studio' ? 'bg-amber-600' : 
+                              type.id === '1br_suite' ? 'bg-natural-orange' : 'bg-purple-600'
                             }`}
                             style={{ width: `${type.percentage}%` }}
                           />

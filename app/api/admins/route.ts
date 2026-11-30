@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { users } from '../../../server/schema';
-import { eq, or } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
 import { cookies } from 'next/headers';
 
@@ -11,7 +11,7 @@ export async function GET() {
     const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
     const session = await parseSessionCookie(sessionVal);
 
-    if (!session || (session.role !== 'admin' && session.role !== 'super_admin')) {
+    if (!session || !['admin', 'super_admin', 'operations', 'finance'].includes(session.role)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -23,7 +23,7 @@ export async function GET() {
       status: users.status,
       department: users.department,
       createdAt: users.createdAt,
-    }).from(users).where(or(eq(users.role, 'admin'), eq(users.role, 'super_admin')));
+    }).from(users).where(inArray(users.role, ['super_admin', 'admin', 'operations', 'finance']));
 
     return NextResponse.json(allAdmins);
   } catch (err: any) {

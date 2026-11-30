@@ -77,7 +77,7 @@ export async function POST(req: Request) {
           <body>
             <div class="card">
               <div class="header">
-                <div class="brand">Seven Rocks Co-Living</div>
+                <div class="brand">Seven Rocks GmbH</div>
                 <h2>${data.title}</h2>
               </div>
               <div class="content">${data.message}</div>

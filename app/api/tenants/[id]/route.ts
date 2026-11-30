@@ -13,6 +13,7 @@ import {
 
 import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../../lib/auth';
 import { cookies } from 'next/headers';
+import { PII_WIPED_LABEL } from '../../../../lib/pii';
 
 const isUUID = (str: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
@@ -29,6 +30,26 @@ async function checkAdmin(req: Request) {
 
 async function handleSaveTenant(id: string, data: any) {
   delete data.id;
+  data.propertyLocation = 'Seven Rocks';
+
+  // Enforce PII Reviewed & Wiped logic
+  if (data.idDocumentVerified === true || data.idVerificationStatus === 'reviewed' || data.idVerificationStatus === 'verified' || data.piiReviewed === true) {
+    data.idVerificationStatus = 'reviewed';
+    if (!data.piiReviewedAt) data.piiReviewedAt = new Date();
+    if (!data.piiWipedAt) data.piiWipedAt = new Date();
+    data.idDocumentUrl = PII_WIPED_LABEL;
+  }
+
+  // Convert date strings to Date objects for Drizzle timestamp columns
+  if (data.checkedOutAt && typeof data.checkedOutAt === 'string') {
+    data.checkedOutAt = new Date(data.checkedOutAt);
+  }
+  if (data.scheduledDataPurgeDate && typeof data.scheduledDataPurgeDate === 'string') {
+    data.scheduledDataPurgeDate = new Date(data.scheduledDataPurgeDate);
+  }
+  if (data.dataPurgedAt && typeof data.dataPurgedAt === 'string') {
+    data.dataPurgedAt = new Date(data.dataPurgedAt);
+  }
 
   let updated: any[] = [];
 

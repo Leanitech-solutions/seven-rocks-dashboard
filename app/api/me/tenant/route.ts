@@ -4,6 +4,7 @@ import { SESSION_COOKIE_NAME, parseSessionCookie } from '../../../../lib/auth';
 import { db } from '../../../../server/db';
 import { tenants } from '../../../../server/schema';
 import { eq, or } from 'drizzle-orm';
+import { sanitizeTenantPii, PII_WIPED_LABEL } from '../../../../lib/pii';
 
 export async function GET() {
   try {
@@ -52,37 +53,58 @@ export async function GET() {
     const checkOutImages = Array.isArray(t.checkOutImages) ? t.checkOutImages : Array.isArray((t as any).check_out_images) ? (t as any).check_out_images : [];
     const inventoryItems = Array.isArray(t.inventoryItems) ? t.inventoryItems : Array.isArray((t as any).inventory_items) ? (t as any).inventory_items : [];
 
-    return NextResponse.json({
-      tenant: {
-        id: t.id,
-        name: t.fullName,
-        email: t.email,
-        phone: t.phone || '',
-        roomNumber: t.roomNumber || 'Awaiting Assignment',
-        building: t.propertyLocation || 'Main Residence',
-        status: t.status === 'active' ? 'Checked-In' : t.status === 'checked_out' ? 'Checked-Out' : 'Pending',
-        contractStartDate: t.leaseStart || '',
-        contractEndDate: t.leaseEnd || '',
-        contractLengthMonths: t.contractLengthMonths || 6,
-        monthlyRent: Number(t.rentAmount) || 0,
-        depositAmount: Number(t.depositAmount) || 0,
-        depositStatus: (t.depositStatus as any) || 'Pending',
-        oneTimeAdminFee: Number(t.oneTimeAdminFee) || 90,
-        hasExtraPerson: t.hasExtraPerson || false,
-        idDocumentUrl: t.idDocumentUrl || '',
-        idDocumentVerified: t.idVerificationStatus === 'verified',
-        contractUrl: t.contractUrl,
-        contractFileName,
-        contractDownloadUrl,
-        contractVerified: t.contractVerified || false,
-        activeAddOns: Array.isArray(t.activeAddOns) ? t.activeAddOns : [],
-        propertyType: t.propertyType || '',
-        propertyLocation: t.propertyLocation || '',
-        additionalDocs,
-        checkInImages,
-        checkOutImages,
-        inventoryItems,
+    const rawTenantObj = {
+      id: t.id,
+      name: t.fullName,
+      email: t.email,
+      phone: t.phone || '',
+      roomNumber: t.roomNumber || 'Awaiting Assignment',
+      building: 'Seven Rocks',
+      status: (t.status === 'active' ? 'Checked-In' : t.status === 'checked_out' ? 'Checked-Out' : 'Pending') as any,
+      contractStartDate: t.leaseStart || '',
+      contractEndDate: t.leaseEnd || '',
+      contractLengthMonths: t.contractLengthMonths || 6,
+      monthlyRent: Number(t.rentAmount) || 0,
+      depositAmount: Number(t.depositAmount) || 0,
+      depositStatus: (t.depositStatus as any) || 'Pending',
+      oneTimeAdminFee: Number(t.oneTimeAdminFee) || 90,
+      hasExtraPerson: t.hasExtraPerson || false,
+      idDocumentUrl: t.idDocumentUrl || '',
+      idVerificationStatus: (t.idVerificationStatus || 'pending') as any,
+      idDocumentVerified: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified',
+      piiReviewedAt: t.piiReviewedAt ? new Date(t.piiReviewedAt).toISOString() : undefined,
+      piiWipedAt: t.piiWipedAt ? new Date(t.piiWipedAt).toISOString() : undefined,
+      createdAt: t.createdAt ? new Date(t.createdAt).toISOString() : undefined,
+      contractUrl: t.contractUrl,
+      contractFileName,
+      contractDownloadUrl,
+      contractVerified: t.contractVerified || false,
+      activeAddOns: Array.isArray(t.activeAddOns) ? t.activeAddOns : [],
+      propertyType: t.propertyType || '',
+      propertyLocation: 'Seven Rocks',
+      additionalDocs,
+      checkInImages,
+      checkOutImages,
+      inventoryItems,
+    };
+
+    const sanitizedTenant = sanitizeTenantPii(rawTenantObj);
+
+    // If PII is wiped (48h passed or reviewed) and DB still has raw idDocumentUrl, update DB
+    if (sanitizedTenant.isPiiWiped && t.idDocumentUrl && t.idDocumentUrl !== PII_WIPED_LABEL) {
+      try {
+        await db.update(tenants).set({
+          idDocumentUrl: PII_WIPED_LABEL,
+          idVerificationStatus: 'reviewed',
+          piiWipedAt: t.piiWipedAt || new Date(),
+        }).where(eq(tenants.id, t.id));
+      } catch (e) {
+        console.error('Failed to update PII wipe in DB:', e);
       }
+    }
+
+    return NextResponse.json({
+      tenant: sanitizedTenant
     });
   } catch (error: any) {
     console.error('Error fetching tenant profile:', error);

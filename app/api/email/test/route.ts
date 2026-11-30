@@ -35,7 +35,7 @@ export async function POST(req: Request) {
 
     const result = await sendEmail({
       to,
-      subject: 'Test Email from Seven Rocks Co-Living',
+      subject: 'Test Email from Seven Rocks GmbH',
       html: `
         <div style="font-family: Arial, sans-serif; padding: 24px; color: #1e293b; max-width: 500px; border: 1px solid #e2e8f0; border-radius: 12px;">
           <h2 style="color: #059669;">Seven Rocks Mailer Test</h2>

@@ -21,6 +21,7 @@ import {
   CreditCard
 } from 'lucide-react';
 import { AddOnRequest, Tenant, AddOnService } from '../types';
+import CsvExportModal from './CsvExportModal';
 
 interface AddOnsViewProps {
   addOnRequests: AddOnRequest[];
@@ -68,6 +69,7 @@ export default function AddOnsView({
   const { confirmDialog, DialogElement } = useDialog();
   const [activeCatalogTab, setActiveCatalogTab] = useState<'all' | 'fitness' | 'kits' | 'utilities' | 'other'>('all');
   const [requestsFilter, setRequestsFilter] = useState<'All' | 'Pending' | 'Approved' | 'Rejected'>('Pending');
+  const [showExportModal, setShowExportModal] = useState(false);
 
   // Add Service Form states
   const [showAddForm, setShowAddForm] = useState(false);
@@ -79,6 +81,7 @@ export default function AddOnsView({
   const [newDesc, setNewDesc] = useState('');
   const [newOptionsStr, setNewOptionsStr] = useState('');
   const [newBadge, setNewBadge] = useState('');
+  const [newRecurring, setNewRecurring] = useState<'none' | 'daily' | 'weekly' | 'monthly'>('none');
 
   // Edit Service Form states
   const [editingItem, setEditingItem] = useState<AddOnService | null>(null);
@@ -90,6 +93,7 @@ export default function AddOnsView({
   const [editDesc, setEditDesc] = useState('');
   const [editOptionsStr, setEditOptionsStr] = useState('');
   const [editBadge, setEditBadge] = useState('');
+  const [editRecurring, setEditRecurring] = useState<'none' | 'daily' | 'weekly' | 'monthly'>('none');
 
   const openEditModal = (item: AddOnService) => {
     setEditingItem(item);
@@ -101,6 +105,7 @@ export default function AddOnsView({
     setEditDesc(item.desc);
     setEditOptionsStr(item.options?.join(', ') || '');
     setEditBadge(item.badge || '');
+    setEditRecurring(item.recurring || 'none');
   };
 
   const handleEditService = async (e: FormEvent) => {
@@ -122,6 +127,7 @@ export default function AddOnsView({
       desc: editDesc,
       options,
       badge: editBadge.trim() || undefined,
+      recurring: editRecurring !== 'none' ? editRecurring : undefined,
     };
     if (onEditCatalogItem) await onEditCatalogItem(updated);
     setEditingItem(null);
@@ -145,10 +151,11 @@ export default function AddOnsView({
       category: newCategory,
       price: newPrice,
       priceVal: newPriceVal || parseFloat(newPrice.replace(/[^0-9.]/g, '')) || 0,
-      desc: newDesc || `${newName} premium co-living service.`,
+      desc: newDesc || `${newName} premium Seven Rocks GmbH service.`,
       options,
       iconName: newIconName,
-      badge: newBadge.trim() || undefined
+      badge: newBadge.trim() || undefined,
+      recurring: newRecurring !== 'none' ? newRecurring : undefined,
     };
 
     if (onAddCatalogItem) {
@@ -164,6 +171,7 @@ export default function AddOnsView({
     setNewDesc('');
     setNewOptionsStr('');
     setNewBadge('');
+    setNewRecurring('none');
     setShowAddForm(false);
   };
 
@@ -315,9 +323,9 @@ export default function AddOnsView({
 
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <button
-                  onClick={handleDownloadCSV}
+                  onClick={() => setShowExportModal(true)}
                   className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-all cursor-pointer"
-                  title="Download requests in CSV format"
+                  title="Export requests with timeline filter (Monthly, Custom, All-Time)"
                 >
                   <Download className="h-3.5 w-3.5 text-natural-orange" />
                   <span>Export CSV</span>
@@ -458,7 +466,7 @@ export default function AddOnsView({
                 <h4 className="font-bold text-natural-dark-olive text-sm font-serif">Services Billing Policy</h4>
               </div>
               <p className="text-xs text-brand-secondary leading-relaxed font-medium">
-                Standard procedure for resident amenity requests, approval workflow, and payment settlement.
+                Standard procedure for resident add-on service requests, approval workflow, and payment settlement.
               </p>
               
               <div className="divide-y divide-brand-border text-[11px] leading-relaxed">
@@ -496,7 +504,7 @@ export default function AddOnsView({
       <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-brand-border pb-4">
           <div>
-            <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Services & Amenity Directory</h4>
+            <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Add-on Services Directory</h4>
             <p className="text-[10px] text-brand-stone font-medium">Verified pricing catalog and rental tiers for in-house staff consultation</p>
           </div>
 
@@ -536,7 +544,7 @@ export default function AddOnsView({
         {showAddForm && (
           <form onSubmit={handleCreateService} className="bg-[#FAF9F6] border border-brand-border p-5 rounded-2xl space-y-4 text-xs animate-scale-up">
             <div className="flex justify-between items-center border-b border-brand-border pb-2">
-              <h5 className="font-bold text-brand-dark font-serif text-xs">Add New Amenity / Service Catalog Item</h5>
+              <h5 className="font-bold text-brand-dark font-serif text-xs">Add New Add-on Service Catalog Item</h5>
               <button
                 type="button"
                 onClick={() => setShowAddForm(false)}
@@ -614,6 +622,20 @@ export default function AddOnsView({
               </div>
 
               <div className="space-y-1">
+                <label className="block font-bold text-brand-stone">Recurring Frequency</label>
+                <select
+                  value={newRecurring}
+                  onChange={(e) => setNewRecurring(e.target.value as any)}
+                  className="w-full bg-white border border-brand-border rounded-lg p-2 font-semibold text-brand-dark focus:outline-none"
+                >
+                  <option value="none">None / One-Time</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
                 <label className="block font-bold text-brand-stone">Badge (Optional)</label>
                 <input
                   type="text"
@@ -683,6 +705,11 @@ export default function AddOnsView({
                       <IconComponent className="h-4 w-4" />
                     </div>
                     <div className="flex items-center space-x-1.5">
+                      {item.recurring && item.recurring !== 'none' && (
+                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 capitalize flex items-center gap-1">
+                          <span>🔄</span> {item.recurring}
+                        </span>
+                      )}
                       {item.badge && (
                         <span className="text-[9px] font-extrabold bg-brand-primary text-white px-2 py-0.5 rounded-full uppercase tracking-wider">
                           {item.badge}
@@ -726,7 +753,14 @@ export default function AddOnsView({
 
                 <div className="mt-4 pt-3 border-t border-brand-border space-y-2">
                   <div className="flex items-baseline justify-between">
-                    <span className="text-[10px] text-brand-stone font-medium">Standard rate:</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-brand-stone font-medium">Standard rate:</span>
+                      {item.recurring && item.recurring !== 'none' && (
+                        <span className="text-[9px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 capitalize">
+                          {item.recurring}
+                        </span>
+                      )}
+                    </div>
                     <strong className="text-sm font-extrabold text-brand-dark font-mono">{item.price}</strong>
                   </div>
                   
@@ -815,6 +849,16 @@ export default function AddOnsView({
                   className="w-full border border-brand-border rounded-xl px-3 py-2 bg-brand-bg text-brand-dark text-xs focus:outline-none focus:ring-1 focus:ring-brand-primary" />
               </div>
               <div className="col-span-2">
+                <label className="block text-[10px] font-bold text-brand-secondary uppercase mb-1">Recurring Frequency</label>
+                <select value={editRecurring} onChange={e => setEditRecurring(e.target.value as any)}
+                  className="w-full border border-brand-border rounded-xl px-3 py-2 bg-brand-bg text-brand-dark text-xs focus:outline-none focus:ring-1 focus:ring-brand-primary">
+                  <option value="none">None / One-Time</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </div>
+              <div className="col-span-2">
                 <label className="block text-[10px] font-bold text-brand-secondary uppercase mb-1">Description</label>
                 <textarea value={editDesc} onChange={e => setEditDesc(e.target.value)} rows={2}
                   className="w-full border border-brand-border rounded-xl px-3 py-2 bg-brand-bg text-brand-dark text-xs focus:outline-none focus:ring-1 focus:ring-brand-primary resize-none" />
@@ -844,6 +888,16 @@ export default function AddOnsView({
           </form>
         </div>
       )}
+
+      {/* Seven Rocks CSV Export Center */}
+      <CsvExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        initialDataset="addons"
+        addOnRequests={addOnRequests}
+        tenants={tenants}
+        onAddActivity={onAddActivity}
+      />
 
     </div>
   );

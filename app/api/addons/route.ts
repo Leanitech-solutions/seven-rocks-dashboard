@@ -21,6 +21,7 @@ export async function POST(req: Request) {
       iconName: body.iconName || 'Sparkles',
       badge: body.badge || null,
       options: body.options || [],
+      recurring: body.recurring || null,
     }).returning();
     return NextResponse.json(res[0]);
   } catch (error) {

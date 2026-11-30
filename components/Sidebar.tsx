@@ -27,10 +27,11 @@ const DEPARTMENT_MAP: Record<string, string> = {
   housekeeping: 'housekeeping',
   billing: 'billing',
   verification: 'tenants',
+  documents: 'operations',
 };
 
-// Items that are always visible regardless of department
-const ALWAYS_VISIBLE = new Set(['dashboard', 'admins', 'settings', 'verification', 'billing', 'documents']);
+// Items that are always visible to any admin staff member
+const ALWAYS_VISIBLE = new Set(['dashboard']);
 
 interface SidebarProps {
   openTicketsCount: number;
@@ -132,8 +133,37 @@ export default function Sidebar({
     if (ALWAYS_VISIBLE.has(item.id)) return true;
     // Super admins see everything
     if (userRole === 'super_admin') return true;
+
+    const isOperations = userRole === 'operations' || userDepartment.includes('operations');
+    const isFinance = userRole === 'finance' || userDepartment.includes('finance') || userDepartment.includes('billing');
+
+    // Financing / Billing: only visible to finance (Operation Department does all except financing)
+    if (item.id === 'billing') {
+      return isFinance;
+    }
+
+    // Operation Department does all except financing
+    if (isOperations) {
+      return true;
+    }
+
+    // Finance role/department items (Billing, Invoices, Financial Verification, Assigned Tasks)
+    if (isFinance && (item.id === 'documents' || item.id === 'billing' || item.id === 'verification' || item.id === 'admins')) {
+      return true;
+    }
+
     // If user has no departments assigned, show nothing restricted
     if (!userDepartment.length) return false;
+
+    // Operational administrative tools visible if admin has assigned departments
+    if (item.id === 'admins' || item.id === 'settings') {
+      return userDepartment.length > 0;
+    }
+
+    if (item.id === 'documents') {
+      return userDepartment.includes('tenants') || userDepartment.includes('addons') || isFinance;
+    }
+
     // Check if this item's department is in the user's assigned departments
     const requiredDept = DEPARTMENT_MAP[item.id];
     if (!requiredDept) return true;
@@ -209,7 +239,15 @@ export default function Sidebar({
             <span className="absolute -bottom-0.5 -right-0.5 block h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-bold text-brand-dark truncate">{userRole === 'super_admin' ? 'Super Admin' : 'Admin'}</p>
+            <p className="text-xs font-bold text-brand-dark truncate">
+              {userRole === 'super_admin' 
+                ? 'Super Admin' 
+                : userRole === 'operations' || userDepartment.includes('operations')
+                ? 'Operations Admin'
+                : userRole === 'finance' || userDepartment.includes('finance')
+                ? 'Finance Admin'
+                : 'Staff Admin'}
+            </p>
             <p className="text-[10px] text-brand-secondary truncate font-mono" title={adminEmail}>{adminEmail}</p>
           </div>
           <button 

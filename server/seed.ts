@@ -16,7 +16,7 @@ async function seed() {
   console.log("Seeding admin account...");
   
   const email = "admin@sevenrocks.com";
-  const password = "password123";
+  const password = "SevenRocks!Admin2026#Secure";
   const passwordHash = await bcrypt.hash(password, 10);
 
   try {

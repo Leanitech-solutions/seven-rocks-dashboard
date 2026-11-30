@@ -1,3 +1,13 @@
+export const PROPERTY_TYPES = [
+  'Small Studio 29m2',
+  'Standard Studio 33m2',
+  'Large Studio 38m2',
+  '1BR Suite 44m2',
+  '2BR Family Suite 64m2',
+] as const;
+
+export type PropertyType = typeof PROPERTY_TYPES[number];
+
 export type TenantStatus = 'Checked-In' | 'Pending' | 'Checked-Out';
 
 export interface InventoryItem {
@@ -31,14 +41,25 @@ export interface Tenant {
   oneTimeAdminFee: number; // €90.00
   activeAddOns: string[]; // list of add-on names
   idDocumentVerified?: boolean;
+  idVerificationStatus?: 'pending' | 'verified' | 'reviewed' | 'rejected';
+  piiReviewed?: boolean;
+  piiReviewedAt?: string;
+  piiWipedAt?: string;
+  isPiiWiped?: boolean;
   contractVerified?: boolean;
   additionalDocs?: { name: string; uploadedAt: string; size?: string; url?: string; downloadUrl?: string; fileType?: string }[];
-  propertyType?: string;
+  propertyType?: PropertyType | string;
   propertyLocation?: string;
   checkInImages?: string[]; // check-in inspection images (data URLs or remote URLs)
   checkOutImages?: string[]; // check-out inspection images (data URLs or remote URLs)
   inventoryItems?: InventoryItem[]; // list of inventory items
   verificationChecklist?: TenantVerificationChecklist;
+  checkedOutAt?: string;
+  dataRetentionDays?: number;
+  scheduledDataPurgeDate?: string;
+  retentionPreferenceToken?: string;
+  dataPurgedAt?: string;
+  createdAt?: string;
 }
 
 export interface VerificationCheckpoint {
@@ -83,6 +104,7 @@ export interface AddOnRequest {
   paymentMethod?: string;
   paymentDate?: string;
   paymentChannel?: 'Online' | 'Desk';
+  recurring?: 'daily' | 'weekly' | 'monthly' | 'none';
 }
 
 export type HousekeepingStatus = 'Pending' | 'Approved' | 'Scheduled' | 'In Progress' | 'Completed' | 'Cancelled';
@@ -99,6 +121,8 @@ export interface HousekeepingRequest {
   priceValue: number; // €140/mo, €120/mo, or €40/use
   status: HousekeepingStatus;
   notes?: string;
+  assignedToId?: string;
+  assignedToName?: string;
 }
 
 export type TicketStatus = 'Open' | 'In Progress' | 'Resolved';
@@ -116,10 +140,37 @@ export interface SupportTicket {
   priority: TicketPriority;
   status: TicketStatus;
   createdAt: string;
+  assignedToId?: string;
+  assignedToName?: string;
+}
+
+export type StaffTaskPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
+export type StaffTaskStatus = 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+
+export interface StaffTask {
+  id: string;
+  title: string;
+  description?: string;
+  department: string;
+  priority: StaffTaskPriority;
+  status: StaffTaskStatus;
+  assignedToId?: string;
+  assignedToName?: string;
+  assignedToEmail?: string;
+  assignedById?: string;
+  assignedByName?: string;
+  dueDate?: string;
+  roomNumber?: string;
+  building?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Invoice {
   id: string;
+  invoiceNumber?: string; // Human-readable invoice number e.g. "SR202610002" or "INV-5001"
+  isGenerated?: boolean; // Flag indicating if invoice was generated via Document Generator
   tenantId: string;
   tenantName: string;
   roomNumber: string;
@@ -145,6 +196,8 @@ export interface Invoice {
   type?: string;
   description?: string;
   notes?: string;
+  sentToTenant?: boolean;
+  sentToTenantAt?: string;
 }
 
 export interface ActivityLog {
@@ -187,6 +240,7 @@ export interface AddOnService {
   options: string[];
   iconName: 'Dumbbell' | 'Sparkles' | 'CookingPot' | 'WashingMachine' | 'Compass' | 'ShoppingBag';
   badge?: string;
+  recurring?: 'daily' | 'weekly' | 'monthly' | 'none';
 }
 
 export interface ContractExtensionRequest {

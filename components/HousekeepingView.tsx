@@ -41,6 +41,7 @@ import {
   Legend 
 } from 'recharts';
 import { HousekeepingRequest, SupportTicket, Tenant, TicketStatus } from '../types';
+import CsvExportModal, { ExportDatasetType } from './CsvExportModal';
 
 interface HousekeepingViewProps {
   housekeepings: HousekeepingRequest[];
@@ -49,7 +50,8 @@ interface HousekeepingViewProps {
   onAddHousekeeping: (req: HousekeepingRequest) => void;
   onUpdateHousekeeping: (id: string, status: HousekeepingRequest['status']) => void;
   onAddTicket: (req: SupportTicket) => void;
-  onUpdateTicketStatus: (id: string, status: TicketStatus) => void;
+  onUpdateTicketStatus: (id: string, status: TicketStatus, assignedToId?: string, assignedToName?: string) => void;
+  onAssignTicket?: (ticketId: string, assignedToId: string, assignedToName: string) => Promise<void>;
   onAddActivity: (type: 'tenant' | 'billing' | 'addon' | 'ticket' | 'notification', action: string, details: string) => void;
 }
 
@@ -61,18 +63,38 @@ export default function HousekeepingView({
   onUpdateHousekeeping,
   onAddTicket,
   onUpdateTicketStatus,
+  onAssignTicket,
   onAddActivity
 }: HousekeepingViewProps) {
   const { showToast, ToastElement } = useToast();
   const [activeSubTab, setActiveSubTab] = useState<'housekeeping' | 'tickets'>('housekeeping');
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportDataset, setExportDataset] = useState<ExportDatasetType>('housekeeping');
 
   // Support Tickets view mode & filter states
   const [ticketsViewMode, setTicketsViewMode] = useState<'kanban' | 'chart'>('kanban');
-  const [groupByOption, setGroupByOption] = useState<'priority' | 'status' | 'category'>('priority');
-  const [selectedBuilding, setSelectedBuilding] = useState<string | null>(null);
+  const [groupByOption, setGroupByOption] = useState<'priority' | 'status'>('priority');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('All');
   const [selectedPriorityFilter, setSelectedPriorityFilter] = useState<string>('All');
+  const [selectedStaffFilter, setSelectedStaffFilter] = useState<string>('All');
+  const [staffList, setStaffList] = useState<{ id: string; fullName: string; email: string; role: string }[]>([]);
   const [showUnresolvedChart, setShowUnresolvedChart] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/admins')
+      .then(res => res.json())
+      .then(data => {
+        if (Array.isArray(data)) {
+          setStaffList(data.map((a: any) => ({
+            id: a.id,
+            fullName: a.fullName || a.email?.split('@')[0] || 'Staff Member',
+            email: a.email || '',
+            role: a.role || 'staff',
+          })));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // New Housekeeping scheduling states
   const [housekeepingViewMode, setHousekeepingViewMode] = useState<'list' | 'calendar'>('list');
@@ -117,11 +139,33 @@ export default function HousekeepingView({
   const [newTicketDesc, setNewTicketDesc] = useState('');
   const [newTicketCategory, setNewTicketCategory] = useState('Other');
   const [newTicketPriority, setNewTicketPriority] = useState<'Low' | 'Medium' | 'High'>('Low');
+  const [newTicketAssignedTo, setNewTicketAssignedTo] = useState('');
+
+  const handleAssignTicketDirect = async (ticketId: string, staffId: string) => {
+    const staff = staffList.find(s => s.id === staffId);
+    const assignedName = staff ? staff.fullName : '';
+    const currentTicket = tickets.find(t => t.id === ticketId);
+    if (onAssignTicket) {
+      await onAssignTicket(ticketId, staffId, assignedName);
+    } else if (currentTicket) {
+      onUpdateTicketStatus(ticketId, currentTicket.status, staffId, assignedName);
+    }
+    showToast(staffId ? `Assigned to ${assignedName}` : 'Ticket unassigned', 'success');
+    if (onAddActivity) {
+      onAddActivity(
+        'ticket',
+        'Assigned Support Ticket',
+        `Superadmin assigned ticket ${ticketId} (${currentTicket?.subject || ''}) to ${assignedName || 'Unassigned'}.`
+      );
+    }
+  };
 
   const handleCreateTicket = (e: React.FormEvent) => {
     e.preventDefault();
     const tenant = tenants.find(t => t.id === newTenantId);
     if (!tenant) return;
+
+    const assignedStaff = staffList.find(s => s.id === newTicketAssignedTo);
 
     const newTicket: SupportTicket = {
       id: `TCK-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -134,15 +178,22 @@ export default function HousekeepingView({
       category: newTicketCategory as any,
       priority: newTicketPriority,
       status: 'Open',
-      createdAt: new Date().toISOString().split('T')[0]
+      createdAt: new Date().toISOString().split('T')[0],
+      assignedToId: assignedStaff ? assignedStaff.id : undefined,
+      assignedToName: assignedStaff ? assignedStaff.fullName : undefined,
     };
     onAddTicket(newTicket);
-    onAddActivity('ticket', 'Created Ticket', `Admin created a new ${newTicketPriority} priority ticket for ${tenant.name}.`);
+    onAddActivity(
+      'ticket', 
+      'Created Ticket', 
+      `Admin created a new ${newTicketPriority} priority ticket for ${tenant.name}${assignedStaff ? ` (assigned to ${assignedStaff.fullName})` : ''}.`
+    );
     
     setShowAddTicketForm(false);
     setNewTicketSubject('');
     setNewTicketDesc('');
     setNewTicketPriority('Low');
+    setNewTicketAssignedTo('');
     showToast('Support ticket created successfully.', 'success');
   };
 
@@ -210,6 +261,7 @@ export default function HousekeepingView({
       'Category',
       'Priority',
       'Status',
+      'Assigned Staff',
       'Created Date'
     ];
 
@@ -223,6 +275,7 @@ export default function HousekeepingView({
       t.category,
       t.priority,
       t.status,
+      t.assignedToName || 'Unassigned',
       t.createdAt
     ]);
 
@@ -435,20 +488,22 @@ export default function HousekeepingView({
     }
   };
 
+  // Filter tickets by selected staff member
+  const filteredTickets = useMemo(() => {
+    return tickets.filter(t => {
+      if (selectedStaffFilter === 'All') return true;
+      if (selectedStaffFilter === 'unassigned') return !t.assignedToId;
+      return t.assignedToId === selectedStaffFilter;
+    });
+  }, [tickets, selectedStaffFilter]);
+
   // Filter lists
-  const kanbanOpen = tickets.filter(t => t.status === 'Open');
-  const kanbanProgress = tickets.filter(t => t.status === 'In Progress');
-  const kanbanResolved = tickets.filter(t => t.status === 'Resolved');
+  const kanbanOpen = filteredTickets.filter(t => t.status === 'Open');
+  const kanbanProgress = filteredTickets.filter(t => t.status === 'In Progress');
+  const kanbanResolved = filteredTickets.filter(t => t.status === 'Resolved');
 
   // Support Tickets visualizer calculations
   const unresolvedTickets = tickets.filter(t => t.status !== 'Resolved');
-
-  const uniqueBuildings = Array.from(
-    new Set([
-      ...tenants.map(t => t.building),
-      ...tickets.map(t => t.building)
-    ])
-  ).filter(Boolean);
 
   const totalUnresolved = unresolvedTickets.length;
   const resolvedTicketsCount = tickets.filter(t => t.status === 'Resolved').length;
@@ -457,55 +512,48 @@ export default function HousekeepingView({
   const openCount = unresolvedTickets.filter(t => t.status === 'Open').length;
   const inProgressCount = unresolvedTickets.filter(t => t.status === 'In Progress').length;
 
-  let highestIncidentBuilding = 'None';
-  let maxTicketsCount = 0;
-  uniqueBuildings.forEach(b => {
-    const count = unresolvedTickets.filter(t => t.building === b).length;
-    if (count > maxTicketsCount) {
-      maxTicketsCount = count;
-      highestIncidentBuilding = b;
-    }
-  });
+  const categoriesList = ['Plumbing', 'Electrical', 'Internet/Wi-Fi', 'Appliance', 'Key/Access', 'Other'];
 
-  const chartData = uniqueBuildings.map(building => {
-    const buildingTickets = unresolvedTickets.filter(t => t.building === building);
+  const chartData = categoriesList.map(cat => {
+    const catTickets = unresolvedTickets.filter(t => t.category === cat);
     
-    const filteredBuildingTickets = buildingTickets.filter(t => {
-      const matchCategory = selectedCategoryFilter === 'All' || t.category === selectedCategoryFilter;
+    const filteredCatTickets = catTickets.filter(t => {
       const matchPriority = selectedPriorityFilter === 'All' || t.priority === selectedPriorityFilter;
-      return matchCategory && matchPriority;
+      const matchStaff = selectedStaffFilter === 'All' 
+        ? true 
+        : selectedStaffFilter === 'unassigned' 
+        ? !t.assignedToId 
+        : t.assignedToId === selectedStaffFilter;
+      return matchPriority && matchStaff;
     });
 
     const dataObj: any = {
-      building,
-      shortBuilding: building.length > 18 ? building.substring(0, 15) + '...' : building,
-      total: filteredBuildingTickets.length,
+      category: cat,
+      shortCategory: cat.length > 12 ? cat.substring(0, 10) + '...' : cat,
+      total: filteredCatTickets.length,
     };
 
-    if (groupByOption === 'priority') {
-      dataObj.High = filteredBuildingTickets.filter(t => t.priority === 'High').length;
-      dataObj.Medium = filteredBuildingTickets.filter(t => t.priority === 'Medium').length;
-      dataObj.Low = filteredBuildingTickets.filter(t => t.priority === 'Low').length;
-    } else if (groupByOption === 'status') {
-      dataObj.Open = filteredBuildingTickets.filter(t => t.status === 'Open').length;
-      dataObj['In Progress'] = filteredBuildingTickets.filter(t => t.status === 'In Progress').length;
+    if (groupByOption === 'status') {
+      dataObj.Open = filteredCatTickets.filter(t => t.status === 'Open').length;
+      dataObj['In Progress'] = filteredCatTickets.filter(t => t.status === 'In Progress').length;
     } else {
-      dataObj.Plumbing = filteredBuildingTickets.filter(t => t.category === 'Plumbing').length;
-      dataObj.Electrical = filteredBuildingTickets.filter(t => t.category === 'Electrical').length;
-      dataObj['Internet/Wi-Fi'] = filteredBuildingTickets.filter(t => t.category === 'Internet/Wi-Fi').length;
-      dataObj.Appliance = filteredBuildingTickets.filter(t => t.category === 'Appliance').length;
-      dataObj['Key/Access'] = filteredBuildingTickets.filter(t => t.category === 'Key/Access').length;
-      dataObj.Other = filteredBuildingTickets.filter(t => t.category === 'Other').length;
+      dataObj.High = filteredCatTickets.filter(t => t.priority === 'High').length;
+      dataObj.Medium = filteredCatTickets.filter(t => t.priority === 'Medium').length;
+      dataObj.Low = filteredCatTickets.filter(t => t.priority === 'Low').length;
     }
 
     return dataObj;
   });
 
   const detailedTickets = unresolvedTickets.filter(t => {
-    const matchBuilding = selectedBuilding === null || t.building === selectedBuilding;
     const matchCategory = selectedCategoryFilter === 'All' || t.category === selectedCategoryFilter;
     const matchPriority = selectedPriorityFilter === 'All' || t.priority === selectedPriorityFilter;
-    return matchBuilding && matchCategory && matchPriority;
+    const matchStaff = selectedStaffFilter === 'All' 
+      ? true 
+      : selectedStaffFilter === 'unassigned' 
+      ? !t.assignedToId 
+      : t.assignedToId === selectedStaffFilter;
+    return matchCategory && matchPriority && matchStaff;
   });
 
   const categoryCounts = {
@@ -577,9 +625,12 @@ export default function HousekeepingView({
         {activeSubTab === 'housekeeping' && (
           <div className="flex items-center gap-2">
             <button
-              onClick={handleDownloadHousekeepingCSV}
+              onClick={() => {
+                setExportDataset('housekeeping');
+                setShowExportModal(true);
+              }}
               className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border rounded-xl text-xs font-bold flex items-center space-x-1 transition-colors cursor-pointer"
-              title="Download housekeeping schedule in CSV format"
+              title="Export housekeeping schedule with timeline filter (Monthly, Custom, All-Time)"
             >
               <Download className="h-3.5 w-3.5 text-natural-orange" />
               <span>Export CSV</span>
@@ -596,9 +647,12 @@ export default function HousekeepingView({
 
         {activeSubTab === 'tickets' && (
           <button
-            onClick={handleDownloadTicketsCSV}
+            onClick={() => {
+              setExportDataset('tickets');
+              setShowExportModal(true);
+            }}
             className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border rounded-xl text-xs font-bold flex items-center space-x-1 transition-colors cursor-pointer"
-            title="Download support tickets in CSV format"
+            title="Export support tickets with timeline filter (Monthly, Custom, All-Time)"
           >
             <Download className="h-3.5 w-3.5 text-natural-orange" />
             <span>Export CSV</span>
@@ -1175,7 +1229,20 @@ export default function HousekeepingView({
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[10px] font-bold text-brand-stone uppercase tracking-wider">Priority Level</label>
+                <label className="text-[10px] font-bold text-brand-stone uppercase tracking-wider">Assign to Staff Member (Optional)</label>
+                <select
+                  value={newTicketAssignedTo}
+                  onChange={(e) => setNewTicketAssignedTo(e.target.value)}
+                  className="w-full p-2.5 bg-brand-surface border border-brand-border rounded-xl text-xs font-semibold focus:outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary/20 appearance-none transition-all cursor-pointer"
+                >
+                  <option value="">-- Unassigned (General Staff Queue) --</option>
+                  {staffList.map(s => (
+                    <option key={s.id} value={s.id}>👤 {s.fullName} ({s.email})</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
                 <div className="flex gap-3">
                   {['Low', 'Medium', 'High'].map(p => (
                     <button
@@ -1554,8 +1621,8 @@ export default function HousekeepingView({
                 <BarChart3 className="h-4 w-4" />
               </div>
               <div>
-                <h5 className="font-bold text-brand-dark text-xs font-serif italic">Unresolved Incident Density Visualizer</h5>
-                <p className="text-[10px] text-brand-stone font-medium">Toggle unresolved ticket metrics categorized by building overlay</p>
+                <h5 className="font-bold text-brand-dark text-xs font-serif italic">Unresolved Incident Visualizer</h5>
+                <p className="text-[10px] text-brand-stone font-medium">Toggle visual distribution of unresolved tickets by category</p>
               </div>
             </div>
 
@@ -1581,13 +1648,13 @@ export default function HousekeepingView({
             </div>
           </div>
 
-          {/* Location-based Distribution Chart (Categorized by Building) */}
+          {/* Category-based Distribution Chart */}
           {showUnresolvedChart && (
             <div className="bg-white p-5 rounded-2xl border border-brand-border shadow-xs space-y-4 animate-scale-up">
               <div className="flex items-center justify-between border-b border-brand-border pb-3">
                 <div>
-                  <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider font-serif italic">Unresolved Ticket Density by Building</h4>
-                  <p className="text-[10px] text-[#8C857B]">Interactive spatial analysis of unresolved complaints per physical infrastructure site</p>
+                  <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider font-serif italic">Unresolved Ticket Density by Category</h4>
+                  <p className="text-[10px] text-[#8C857B]">Interactive utility breakdown of unresolved complaints across Seven Rocks</p>
                 </div>
                 
                 <div className="flex items-center space-x-1.5 bg-brand-surface px-2.5 py-1 rounded-lg border border-brand-border text-[9px] font-bold text-brand-secondary font-mono">
@@ -1601,7 +1668,7 @@ export default function HousekeepingView({
                   <BarChart data={chartData} margin={{ top: 10, right: 10, left: -25, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E0D8" />
                     <XAxis 
-                      dataKey="shortBuilding" 
+                      dataKey="shortCategory" 
                       tick={{ fill: '#7C7C5A', fontSize: 9, fontWeight: 'bold' }}
                       axisLine={{ stroke: '#E5E0D8' }}
                       tickLine={false}
@@ -1676,15 +1743,30 @@ export default function HousekeepingView({
                           </div>
                         </div>
 
+                        {/* Staff Assignment */}
+                        <div className="pt-2 border-t border-brand-border/60 flex items-center justify-between gap-2">
+                          <span className="text-[9px] font-bold text-brand-stone uppercase shrink-0">Staff:</span>
+                          <select
+                            value={ticket.assignedToId || ''}
+                            onChange={(e) => handleAssignTicketDirect(ticket.id, e.target.value)}
+                            className="w-full text-[10px] font-semibold bg-brand-surface border border-brand-border rounded-lg px-2 py-1 text-brand-dark focus:outline-none cursor-pointer"
+                          >
+                            <option value="">Unassigned</option>
+                            {staffList.map(s => (
+                              <option key={s.id} value={s.id}>👤 {s.fullName}</option>
+                            ))}
+                          </select>
+                        </div>
+
                         <button
                           onClick={() => {
-                            onUpdateTicketStatus(ticket.id, 'In Progress');
-                            onAddActivity('ticket', 'Assigned Support Ticket', `Ticket ${ticket.id} set to In Progress.`);
+                            onUpdateTicketStatus(ticket.id, 'In Progress', ticket.assignedToId, ticket.assignedToName);
+                            onAddActivity('ticket', 'Assigned Support Ticket', `Ticket ${ticket.id} set to In Progress${ticket.assignedToName ? ` (assigned to ${ticket.assignedToName})` : ''}.`);
                           }}
                           className="w-full py-1.5 bg-brand-surface hover:bg-[#E5E0D8] border border-brand-border text-brand-secondary font-bold rounded-lg text-[10px] flex items-center justify-center space-x-1 cursor-pointer"
                         >
                           <Play className="h-3 w-3 text-brand-primary animate-pulse" />
-                          <span>Start Work / Assign</span>
+                          <span>Start Work / In Progress</span>
                         </button>
                       </div>
                     ))
@@ -1735,6 +1817,21 @@ export default function HousekeepingView({
                           </div>
                         </div>
 
+                        {/* Staff Assignment */}
+                        <div className="pt-2 border-t border-brand-border/60 flex items-center justify-between gap-2">
+                          <span className="text-[9px] font-bold text-brand-stone uppercase shrink-0">Staff:</span>
+                          <select
+                            value={ticket.assignedToId || ''}
+                            onChange={(e) => handleAssignTicketDirect(ticket.id, e.target.value)}
+                            className="w-full text-[10px] font-semibold bg-brand-surface border border-brand-border rounded-lg px-2 py-1 text-brand-dark focus:outline-none cursor-pointer"
+                          >
+                            <option value="">Unassigned</option>
+                            {staffList.map(s => (
+                              <option key={s.id} value={s.id}>👤 {s.fullName}</option>
+                            ))}
+                          </select>
+                        </div>
+
                         <button
                           onClick={() => {
                             onUpdateTicketStatus(ticket.id, 'Resolved');
@@ -1782,6 +1879,13 @@ export default function HousekeepingView({
                           <h5 className="text-xs font-bold text-brand-stone line-through leading-normal">{ticket.subject}</h5>
                           <p className="text-[10px] text-brand-stone leading-normal">{ticket.description}</p>
                         </div>
+
+                        {ticket.assignedToName && (
+                          <div className="text-[9px] text-brand-stone flex items-center gap-1 font-medium">
+                            <span>Completed by:</span>
+                            <span className="font-bold text-brand-dark">👤 {ticket.assignedToName}</span>
+                          </div>
+                        )}
 
                         <div className="pt-2 border-t border-brand-border flex items-center justify-between text-[10px] text-brand-stone font-medium">
                           <span>Resident: {ticket.tenantName}</span>
@@ -1857,15 +1961,15 @@ export default function HousekeepingView({
                   <div className="bg-white p-5 rounded-2xl border border-brand-border shadow-xs space-y-4">
                     <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-brand-border pb-3.5">
                       <div>
-                        <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider font-sans">Incident Density by Building</h4>
-                        <p className="text-[10px] text-brand-stone">Click on a building's bar or sidebar card to view localized ticket details</p>
+                        <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider font-sans">Incident Volume by Utility Category</h4>
+                        <p className="text-[10px] text-brand-stone">Interactive utility breakdown for Seven Rocks. Click a category bar to filter tickets.</p>
                       </div>
                       
                       {/* Controls inside Chart header */}
                       <div className="flex items-center gap-2">
                         <span className="text-[10px] font-bold text-brand-stone uppercase tracking-wider whitespace-nowrap">Stack by:</span>
                         <div className="bg-brand-surface p-0.5 rounded-lg border border-brand-border flex">
-                          {['priority', 'status', 'category'].map((option) => (
+                          {['priority', 'status'].map((option) => (
                             <button
                               key={option}
                               onClick={() => setGroupByOption(option as any)}
@@ -1883,7 +1987,7 @@ export default function HousekeepingView({
                     </div>
 
                     {/* Interactive Filters Panel */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 bg-brand-surface/60 p-3 rounded-xl border border-brand-border">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 bg-brand-surface/60 p-3 rounded-xl border border-brand-border">
                       <div className="flex items-center space-x-2">
                         <Filter className="h-3.5 w-3.5 text-brand-stone shrink-0" />
                         <span className="text-[10px] font-bold text-brand-stone uppercase tracking-wider shrink-0">Category:</span>
@@ -1916,6 +2020,22 @@ export default function HousekeepingView({
                           <option value="High">High</option>
                         </select>
                       </div>
+
+                      <div className="flex items-center space-x-2">
+                        <User className="h-3.5 w-3.5 text-brand-stone shrink-0" />
+                        <span className="text-[10px] font-bold text-brand-stone uppercase tracking-wider shrink-0">Staff:</span>
+                        <select
+                          value={selectedStaffFilter}
+                          onChange={(e) => setSelectedStaffFilter(e.target.value)}
+                          className="w-full text-xs font-semibold text-brand-dark bg-white border border-brand-border rounded-lg p-1.5 focus:outline-none cursor-pointer"
+                        >
+                          <option value="All">All Staff / All Tickets</option>
+                          <option value="unassigned">⚠️ Unassigned Only</option>
+                          {staffList.map(s => (
+                            <option key={s.id} value={s.id}>👤 {s.fullName}</option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
                     {/* Chart Frame */}
@@ -1934,14 +2054,14 @@ export default function HousekeepingView({
                               onClick={(state: any) => {
                                 const s = state as any;
                                 if (s && s.activePayload && s.activePayload.length > 0) {
-                                  const clickedBuilding = s.activePayload[0].payload.building;
-                                  setSelectedBuilding(selectedBuilding === clickedBuilding ? null : clickedBuilding);
+                                  const clickedCat = s.activePayload[0].payload.category;
+                                  setSelectedCategoryFilter(selectedCategoryFilter === clickedCat ? 'All' : clickedCat);
                                 }
                               }}
                             >
                               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E0D8" />
                               <XAxis 
-                                dataKey="shortBuilding" 
+                                dataKey="shortCategory" 
                                 tick={{ fill: '#7C7C5A', fontSize: 9, fontWeight: 'bold' }}
                                 axisLine={{ stroke: '#E5E0D8' }}
                                 tickLine={false}
@@ -1974,44 +2094,46 @@ export default function HousekeepingView({
                                   <Bar dataKey="In Progress" name="In Progress" stackId="a" fill="#3B82F6" radius={[4, 4, 0, 0]} className="cursor-pointer" />
                                 </>
                               )}
-                              {groupByOption === 'category' && (
-                                <>
-                                  <Bar dataKey="Plumbing" name="Plumbing" stackId="a" fill="#3B82F6" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                                  <Bar dataKey="Electrical" name="Electrical" stackId="a" fill="#10B981" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                                  <Bar dataKey="Internet/Wi-Fi" name="Internet/Wi-Fi" stackId="a" fill="#8B5CF6" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                                  <Bar dataKey="Appliance" name="Appliance" stackId="a" fill="#EC4899" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                                  <Bar dataKey="Key/Access" name="Key/Access" stackId="a" fill="#D97706" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                                  <Bar dataKey="Other" name="Other" stackId="a" fill="#6B7280" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                                </>
-                              )}
                             </BarChart>
                           </ResponsiveContainer>
                         </div>
                       )}
                     </div>
 
-                    {/* Filter Indicators */}
-                    <div className="flex flex-wrap items-center justify-between text-[11px] font-semibold text-brand-stone bg-brand-surface p-2.5 rounded-xl border border-brand-border">
-                      <div className="flex items-center space-x-1.5">
-                        <span>Active Building Filter:</span>
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${
-                          selectedBuilding 
-                            ? 'bg-brand-primary text-white' 
-                            : 'bg-brand-bg text-brand-secondary border border-brand-border'
-                        }`}>
-                          {selectedBuilding || 'All Buildings'}
-                        </span>
-                      </div>
-                      
-                      {selectedBuilding && (
+                    {/* Active Filters Display */}
+                    {(selectedCategoryFilter !== 'All' || selectedPriorityFilter !== 'All' || selectedStaffFilter !== 'All') && (
+                      <div className="flex flex-wrap items-center justify-between text-[11px] font-semibold text-brand-stone bg-brand-surface p-2.5 rounded-xl border border-brand-border">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] uppercase font-bold text-brand-stone">Active Filters:</span>
+                          {selectedCategoryFilter !== 'All' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-brand-primary text-white">
+                              Category: {selectedCategoryFilter}
+                            </span>
+                          )}
+                          {selectedPriorityFilter !== 'All' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-600 text-white">
+                              Priority: {selectedPriorityFilter}
+                            </span>
+                          )}
+                          {selectedStaffFilter !== 'All' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-600 text-white">
+                              Staff: {selectedStaffFilter === 'unassigned' ? 'Unassigned' : staffList.find(s => s.id === selectedStaffFilter)?.fullName || 'Selected'}
+                            </span>
+                          )}
+                        </div>
                         <button
-                          onClick={() => setSelectedBuilding(null)}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCategoryFilter('All');
+                            setSelectedPriorityFilter('All');
+                            setSelectedStaffFilter('All');
+                          }}
                           className="text-rose-700 hover:text-rose-900 font-extrabold uppercase tracking-wider text-[10px] cursor-pointer"
                         >
-                          Clear Building Filter
+                          Clear All Filters
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Detailed Interactive Ticket Work Orders */}
@@ -2037,7 +2159,7 @@ export default function HousekeepingView({
                         detailedTickets.map((ticket) => (
                           <div key={ticket.id} className="bg-brand-surface/40 p-4 rounded-xl border border-brand-border shadow-2xs space-y-3 hover:bg-brand-surface/80 transition-colors">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brand-border/60 pb-2">
-                              <div className="flex items-center space-x-2">
+                              <div className="flex items-center space-x-2 flex-wrap gap-y-1">
                                 <span className="text-[9px] text-brand-stone font-mono font-bold">{formatId(ticket.id)}</span>
                                 <span className={`px-2 py-0.5 text-[9px] rounded-md font-extrabold border uppercase ${getPriorityBadge(ticket.priority)}`}>
                                   {ticket.priority} priority
@@ -2045,6 +2167,15 @@ export default function HousekeepingView({
                                 <span className="bg-brand-bg text-brand-stone px-2 py-0.5 rounded text-[9px] border border-brand-border font-bold uppercase tracking-wider">
                                   {ticket.category}
                                 </span>
+                                {ticket.assignedToName ? (
+                                  <span className="bg-brand-surface text-brand-dark px-2 py-0.5 rounded text-[9px] border border-brand-border font-bold flex items-center gap-1">
+                                    <User className="h-2.5 w-2.5 text-brand-primary" /> {ticket.assignedToName}
+                                  </span>
+                                ) : (
+                                  <span className="bg-slate-100 text-slate-500 px-2 py-0.5 rounded text-[9px] border border-slate-200 font-semibold">
+                                    Unassigned
+                                  </span>
+                                )}
                               </div>
                               <span className={`px-2 py-0.5 text-[9px] rounded font-bold uppercase border ${
                                 ticket.status === 'Open'
@@ -2072,30 +2203,46 @@ export default function HousekeepingView({
                                 </div>
                               </div>
 
-                              <div className="shrink-0">
-                                {ticket.status === 'Open' ? (
-                                  <button
-                                    onClick={() => {
-                                      onUpdateTicketStatus(ticket.id, 'In Progress');
-                                      onAddActivity('ticket', 'Assigned Support Ticket', `Ticket ${ticket.id} set to In Progress.`);
-                                    }}
-                                    className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] border border-brand-border text-brand-secondary font-bold rounded-lg text-[10px] flex items-center space-x-1 cursor-pointer w-full sm:w-auto"
+                              <div className="flex flex-wrap items-center gap-3">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[9px] font-bold text-brand-stone uppercase shrink-0">Staff:</span>
+                                  <select
+                                    value={ticket.assignedToId || ''}
+                                    onChange={(e) => handleAssignTicketDirect(ticket.id, e.target.value)}
+                                    className="text-[10px] font-semibold bg-white border border-brand-border rounded-lg px-2 py-1 text-brand-dark focus:outline-none cursor-pointer"
                                   >
-                                    <Play className="h-3 w-3 text-brand-primary animate-pulse" />
-                                    <span>Assign & Start Work</span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    onClick={() => {
-                                      onUpdateTicketStatus(ticket.id, 'Resolved');
-                                      onAddActivity('ticket', 'Resolved Support Ticket', `Ticket ${ticket.id} set to Resolved.`);
-                                    }}
-                                    className="px-3 py-1.5 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-lg text-[10px] flex items-center space-x-1 cursor-pointer w-full sm:w-auto"
-                                  >
-                                    <Check className="h-3 w-3" />
-                                    <span>Resolve Ticket</span>
-                                  </button>
-                                )}
+                                    <option value="">Unassigned</option>
+                                    {staffList.map(s => (
+                                      <option key={s.id} value={s.id}>👤 {s.fullName}</option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div className="shrink-0">
+                                  {ticket.status === 'Open' ? (
+                                    <button
+                                      onClick={() => {
+                                        onUpdateTicketStatus(ticket.id, 'In Progress', ticket.assignedToId, ticket.assignedToName);
+                                        onAddActivity('ticket', 'Assigned Support Ticket', `Ticket ${ticket.id} set to In Progress${ticket.assignedToName ? ` (assigned to ${ticket.assignedToName})` : ''}.`);
+                                      }}
+                                      className="px-3 py-1.5 bg-brand-surface hover:bg-[#E5E0D8] border border-brand-border text-brand-secondary font-bold rounded-lg text-[10px] flex items-center space-x-1 cursor-pointer w-full sm:w-auto"
+                                    >
+                                      <Play className="h-3 w-3 text-brand-primary animate-pulse" />
+                                      <span>Assign & Start Work</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      onClick={() => {
+                                        onUpdateTicketStatus(ticket.id, 'Resolved');
+                                        onAddActivity('ticket', 'Resolved Support Ticket', `Ticket ${ticket.id} set to Resolved.`);
+                                      }}
+                                      className="px-3 py-1.5 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-lg text-[10px] flex items-center space-x-1 cursor-pointer w-full sm:w-auto"
+                                    >
+                                      <Check className="h-3 w-3" />
+                                      <span>Resolve Ticket</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </div>
@@ -2109,58 +2256,59 @@ export default function HousekeepingView({
                 {/* Sidebar Metrics and Filtering (Right) */}
                 <div className="space-y-6">
                   
-                  {/* Building Selectors list */}
+                  {/* Priority & Urgency Overview */}
                   <div className="bg-white p-5 rounded-2xl border border-brand-border shadow-xs space-y-4">
-                    <div>
-                      <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider font-sans">Buildings Directory</h4>
-                      <p className="text-[10px] text-brand-stone">Filter by selecting individual complexes</p>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider font-sans">Priority &amp; Urgency</h4>
+                        <p className="text-[10px] text-brand-stone">Active work orders by severity level</p>
+                      </div>
+                      <span className="font-mono bg-brand-surface px-2 py-0.5 rounded text-[10px] font-bold border border-brand-border text-brand-primary">
+                        {unresolvedTickets.length} Active
+                      </span>
                     </div>
 
                     <div className="space-y-2">
                       <button
-                        onClick={() => setSelectedBuilding(null)}
-                        className={`w-full p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                          selectedBuilding === null
+                        type="button"
+                        onClick={() => setSelectedPriorityFilter('All')}
+                        className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                          selectedPriorityFilter === 'All'
                             ? 'bg-brand-surface border-brand-primary text-brand-dark font-bold shadow-xs'
                             : 'bg-white border-brand-border text-brand-stone hover:bg-brand-surface/40'
                         }`}
                       >
                         <div className="flex justify-between items-center text-xs">
-                          <span className="truncate font-semibold">All Property Complexes</span>
+                          <span className="font-semibold">All Priorities</span>
                           <span className="font-mono bg-brand-bg px-2 py-0.5 rounded text-[10px] font-bold border border-brand-border text-brand-secondary">
                             {unresolvedTickets.length}
                           </span>
                         </div>
                       </button>
 
-                      {uniqueBuildings.map((building) => {
-                        const count = unresolvedTickets.filter(t => t.building === building).length;
-                        const isSelected = selectedBuilding === building;
-                        return (
-                          <button
-                            key={building}
-                            onClick={() => setSelectedBuilding(building)}
-                            className={`w-full p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                              isSelected
-                                ? 'bg-brand-surface border-brand-primary text-brand-dark font-bold shadow-xs'
-                                : 'bg-white border-brand-border text-brand-stone hover:bg-brand-surface/40'
-                            }`}
-                          >
-                            <div className="flex justify-between items-center text-xs gap-3">
-                              <span className="truncate font-semibold" title={building}>{building}</span>
-                              <span className={`font-mono px-2 py-0.5 rounded text-[10px] font-bold border ${
-                                isSelected 
-                                  ? 'bg-brand-primary text-white border-brand-primary' 
-                                  : count > 0 
-                                  ? 'bg-rose-50 text-rose-800 border-rose-100' 
-                                  : 'bg-brand-surface text-brand-stone border-brand-border'
-                              }`}>
-                                {count}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
+                      {[
+                        { level: 'High', label: 'High Priority (Urgent)', count: highPriorityCount, color: 'bg-rose-50 text-rose-800 border-rose-200' },
+                        { level: 'Medium', label: 'Medium Priority', count: unresolvedTickets.filter(t => t.priority === 'Medium').length, color: 'bg-amber-50 text-amber-800 border-amber-200' },
+                        { level: 'Low', label: 'Low Priority (Standard)', count: unresolvedTickets.filter(t => t.priority === 'Low').length, color: 'bg-slate-50 text-slate-800 border-slate-200' },
+                      ].map(p => (
+                        <button
+                          key={p.level}
+                          type="button"
+                          onClick={() => setSelectedPriorityFilter(selectedPriorityFilter === p.level ? 'All' : (p.level as any))}
+                          className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                            selectedPriorityFilter === p.level
+                              ? 'bg-brand-surface border-brand-primary text-brand-dark font-bold shadow-xs'
+                              : 'bg-white border-brand-border text-brand-stone hover:bg-brand-surface/40'
+                          }`}
+                        >
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="font-semibold">{p.label}</span>
+                            <span className={`font-mono px-2 py-0.5 rounded text-[10px] font-bold border ${p.color}`}>
+                              {p.count}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
                     </div>
                   </div>
 
@@ -2349,6 +2497,17 @@ export default function HousekeepingView({
           </div>
         </div>
       )}
+
+      {/* Seven Rocks CSV Export Center */}
+      <CsvExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        initialDataset={exportDataset}
+        housekeepings={housekeepings}
+        tickets={tickets}
+        tenants={tenants}
+        onAddActivity={onAddActivity}
+      />
 
     </div>
   );

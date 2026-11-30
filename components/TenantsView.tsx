@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useMemo } from 'react';
 import { useToast } from '../lib/useToast';
 import { useDialog } from '../lib/useDialog';
 import { formatId } from '../lib/formatId';
@@ -41,10 +41,17 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   Pencil,
-  Loader2
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
+  CalendarDays,
+  Filter,
+  LogOut
 } from 'lucide-react';
-import { Tenant, ContractExtensionRequest, Invoice, SupportTicket } from '../types';
+import { Tenant, ContractExtensionRequest, Invoice, SupportTicket, TenantVerificationChecklist } from '../types';
 import { FEATURES } from '../lib/features';
+import { PII_WIPED_LABEL, isPiiOlderThan48Hours, getTenantPiiInfo } from '../lib/pii';
+import CsvExportModal from './CsvExportModal';
 
 interface TenantsViewProps {
   tenants: Tenant[];
@@ -88,6 +95,161 @@ export default function TenantsView({
     { column: 'name', direction: 'asc' }
   ]);
   const [showSortManager, setShowSortManager] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+
+  // Check-In / Check-Out Calendar Filter State
+  const [showCalendarFilter, setShowCalendarFilter] = useState(false);
+  const [dateFilterMode, setDateFilterMode] = useState<'checkin' | 'checkout' | 'staying'>('checkin');
+  const [dateFilterStart, setDateFilterStart] = useState<string>('');
+  const [dateFilterEnd, setDateFilterEnd] = useState<string>('');
+  const [calFilterYear, setCalFilterYear] = useState(() => new Date().getFullYear());
+  const [calFilterMonth, setCalFilterMonth] = useState(() => new Date().getMonth());
+  const [calSelectionStep, setCalSelectionStep] = useState<'start' | 'end'>('start');
+
+  const isDateFilterActive = !!(dateFilterStart || dateFilterEnd);
+
+  const handleClearDateFilter = () => {
+    setDateFilterStart('');
+    setDateFilterEnd('');
+    setCalSelectionStep('start');
+  };
+
+  const handleApplyPreset = (preset: 'today' | 'this_month' | 'next_month' | 'next_30' | 'next_90' | 'all') => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const toYMD = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+
+    if (preset === 'today') {
+      const todayStr = toYMD(now);
+      setDateFilterStart(todayStr);
+      setDateFilterEnd(todayStr);
+      setCalFilterYear(y);
+      setCalFilterMonth(m);
+    } else if (preset === 'this_month') {
+      const firstDay = `${y}-${pad(m + 1)}-01`;
+      const lastDay = `${y}-${pad(m + 1)}-${pad(new Date(y, m + 1, 0).getDate())}`;
+      setDateFilterStart(firstDay);
+      setDateFilterEnd(lastDay);
+      setCalFilterYear(y);
+      setCalFilterMonth(m);
+    } else if (preset === 'next_month') {
+      const nextM = m === 11 ? 0 : m + 1;
+      const nextY = m === 11 ? y + 1 : y;
+      const firstDay = `${nextY}-${pad(nextM + 1)}-01`;
+      const lastDay = `${nextY}-${pad(nextM + 1)}-${pad(new Date(nextY, nextM + 1, 0).getDate())}`;
+      setDateFilterStart(firstDay);
+      setDateFilterEnd(lastDay);
+      setCalFilterYear(nextY);
+      setCalFilterMonth(nextM);
+    } else if (preset === 'next_30') {
+      const start = toYMD(now);
+      const end = toYMD(new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000));
+      setDateFilterStart(start);
+      setDateFilterEnd(end);
+      setCalFilterYear(y);
+      setCalFilterMonth(m);
+    } else if (preset === 'next_90') {
+      const start = toYMD(now);
+      const end = toYMD(new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000));
+      setDateFilterStart(start);
+      setDateFilterEnd(end);
+      setCalFilterYear(y);
+      setCalFilterMonth(m);
+    } else if (preset === 'all') {
+      handleClearDateFilter();
+    }
+  };
+
+  const handlePrevCalMonth = () => {
+    if (calFilterMonth === 0) {
+      setCalFilterMonth(11);
+      setCalFilterYear(prev => prev - 1);
+    } else {
+      setCalFilterMonth(prev => prev - 1);
+    }
+  };
+
+  const handleNextCalMonth = () => {
+    if (calFilterMonth === 11) {
+      setCalFilterMonth(0);
+      setCalFilterYear(prev => prev + 1);
+    } else {
+      setCalFilterMonth(prev => prev + 1);
+    }
+  };
+
+  // Group events by date (Check-ins, Check-outs)
+  const calendarDayEvents = useMemo(() => {
+    const map = new Map<string, { checkIns: Tenant[]; checkOuts: Tenant[] }>();
+    tenants.forEach(t => {
+      const start = t.contractStartDate ? t.contractStartDate.split('T')[0] : '';
+      const end = t.contractEndDate ? t.contractEndDate.split('T')[0] : '';
+      if (start) {
+        const curr = map.get(start) || { checkIns: [], checkOuts: [] };
+        curr.checkIns.push(t);
+        map.set(start, curr);
+      }
+      if (end) {
+        const curr = map.get(end) || { checkIns: [], checkOuts: [] };
+        curr.checkOuts.push(t);
+        map.set(end, curr);
+      }
+    });
+    return map;
+  }, [tenants]);
+
+  const handleCalendarDayClick = (dateStr: string) => {
+    if (calSelectionStep === 'start') {
+      setDateFilterStart(dateStr);
+      setDateFilterEnd(dateStr);
+      setCalSelectionStep('end');
+    } else {
+      if (dateFilterStart && dateStr < dateFilterStart) {
+        setDateFilterStart(dateStr);
+        setDateFilterEnd(dateFilterStart);
+      } else {
+        setDateFilterEnd(dateStr);
+      }
+      setCalSelectionStep('start');
+    }
+  };
+
+  const MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+
+  const calendarCells = useMemo(() => {
+    const cells: { dayNum: number; dateStr: string; isCurrentMonth: boolean }[] = [];
+    const daysInCurrMonth = new Date(calFilterYear, calFilterMonth + 1, 0).getDate();
+    const firstDayIdx = (new Date(calFilterYear, calFilterMonth, 1).getDay() + 6) % 7;
+    const prevMonthDays = new Date(calFilterYear, calFilterMonth, 0).getDate();
+
+    for (let i = firstDayIdx - 1; i >= 0; i--) {
+      const dayNum = prevMonthDays - i;
+      const prevM = calFilterMonth === 0 ? 11 : calFilterMonth - 1;
+      const prevY = calFilterMonth === 0 ? calFilterYear - 1 : calFilterYear;
+      const dateStr = `${prevY}-${String(prevM + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      cells.push({ dayNum, dateStr, isCurrentMonth: false });
+    }
+
+    for (let dayNum = 1; dayNum <= daysInCurrMonth; dayNum++) {
+      const dateStr = `${calFilterYear}-${String(calFilterMonth + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      cells.push({ dayNum, dateStr, isCurrentMonth: true });
+    }
+
+    const remaining = (7 - (cells.length % 7)) % 7;
+    for (let dayNum = 1; dayNum <= remaining; dayNum++) {
+      const nextM = calFilterMonth === 11 ? 0 : calFilterMonth + 1;
+      const nextY = calFilterMonth === 11 ? calFilterYear + 1 : calFilterYear;
+      const dateStr = `${nextY}-${String(nextM + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      cells.push({ dayNum, dateStr, isCurrentMonth: false });
+    }
+
+    return cells;
+  }, [calFilterYear, calFilterMonth]);
 
   const { showToast, ToastElement } = useToast();
   const { promptDialog, confirmDialog, DialogElement } = useDialog();
@@ -187,7 +349,7 @@ export default function TenantsView({
       t.phone,
       t.roomNumber,
       t.propertyLocation || t.building,
-      t.propertyType || 'Co-Living',
+      t.propertyType || 'Standard Studio 33m2',
       t.status,
       t.contractStartDate,
       t.contractEndDate,
@@ -235,8 +397,8 @@ export default function TenantsView({
   // Unit Assignment states
   const [assignRoomNum, setAssignRoomNum] = useState('');
   const [assignBuilding, setAssignBuilding] = useState('Seven Rocks');
-  const [assignPropertyType, setAssignPropertyType] = useState('Co-Living');
-  const [assignPropertyLocation, setAssignPropertyLocation] = useState('');
+  const [assignPropertyType, setAssignPropertyType] = useState('Standard Studio 33m2');
+  const [assignPropertyLocation, setAssignPropertyLocation] = useState('Seven Rocks');
   const [assignStartDate, setAssignStartDate] = useState('');
   const [assignEndDate, setAssignEndDate] = useState('');
 
@@ -257,9 +419,9 @@ export default function TenantsView({
     const selected = tenants.find(t => t.id === selectedTenantId);
     if (selected) {
       setAssignRoomNum(selected.roomNumber || '');
-      setAssignBuilding(selected.propertyLocation || selected.building || 'Seven Rocks');
-      setAssignPropertyType(selected.propertyType || 'Co-Living');
-      setAssignPropertyLocation(selected.propertyLocation || selected.building || '');
+      setAssignBuilding('Seven Rocks');
+      setAssignPropertyType(selected.propertyType || 'Standard Studio 33m2');
+      setAssignPropertyLocation('Seven Rocks');
       setAssignStartDate(selected.contractStartDate || '2026-07-09');
       setAssignEndDate(selected.contractEndDate || '2027-01-09');
       if (!isEditingPrices) {
@@ -352,6 +514,10 @@ export default function TenantsView({
   const [isUploadingCheckIn, setIsUploadingCheckIn] = useState(false);
   const [isUploadingCheckOut, setIsUploadingCheckOut] = useState(false);
   const [selectedInspectionPhoto, setSelectedInspectionPhoto] = useState<string | null>(null);
+  const [showCheckOutConfirmationModal, setShowCheckOutConfirmationModal] = useState(false);
+  const [recentCheckOutPhotos, setRecentCheckOutPhotos] = useState<string[]>([]);
+  const [pendingCheckOutTenant, setPendingCheckOutTenant] = useState<Tenant | null>(null);
+  const [isConfirmingCheckOut, setIsConfirmingCheckOut] = useState(false);
   const [uploadDocType, setUploadDocType] = useState<'contract' | 'id' | 'other'>('contract');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const detailViewRef = useRef<HTMLDivElement>(null);
@@ -546,6 +712,13 @@ export default function TenantsView({
           onUpdateTenant(updated);
           showToast(`Uploaded ${uploadedUrls.length} check-out photo(s) to Cloudinary.`, 'success');
           onAddActivity('tenant', 'Uploaded Handover Photo', `Admin uploaded ${uploadedUrls.length} check-out photo(s) for ${selectedTenant.name}.`);
+
+          // If resident is not already checked out, prompt for check-out confirmation modal
+          if (selectedTenant.status !== 'Checked-Out') {
+            setRecentCheckOutPhotos(uploadedUrls);
+            setPendingCheckOutTenant(updated);
+            setShowCheckOutConfirmationModal(true);
+          }
         }
       }
     } catch (err: any) {
@@ -560,6 +733,92 @@ export default function TenantsView({
     }
   };
 
+  const handleConfirmCheckOutFromModal = async () => {
+    if (!pendingCheckOutTenant) return;
+    setIsConfirmingCheckOut(true);
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+
+    try {
+      let checkoutApiResult: any = null;
+      try {
+        const res = await fetch('/api/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenantId: pendingCheckOutTenant.id,
+            checkoutDate: todayStr,
+            notes: 'Check-out finalized following check-out inspection photo upload.',
+            keysReturned: true,
+            roomInspected: true,
+            markDepartureApproved: true,
+          }),
+        });
+        if (res.ok) {
+          checkoutApiResult = await res.json();
+        }
+      } catch (e) {
+        console.warn('API checkout call error:', e);
+      }
+
+      const purgeDate30Str = checkoutApiResult?.retention?.purgeDate30 || 
+        new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+      const currentChecklist = pendingCheckOutTenant.verificationChecklist || {
+        rentReceived: { status: 'Pending' as const },
+        securityDeposit: { status: (pendingCheckOutTenant.depositStatus === 'Paid' ? 'Approved' : 'Pending') as 'Approved' | 'Pending' },
+        adminFee: { status: 'Pending' as const },
+        finalDeparture: { status: 'Pending' as const },
+      };
+      const updatedChecklist: TenantVerificationChecklist = {
+        ...currentChecklist,
+        finalDeparture: {
+          status: 'Approved',
+          approvedBy: 'Staff Admin',
+          approvedAt: nowStr,
+        },
+      };
+
+      const updatedTenant: Tenant = {
+        ...pendingCheckOutTenant,
+        status: 'Checked-Out',
+        checkedOutAt: todayStr,
+        dataRetentionDays: 30,
+        scheduledDataPurgeDate: purgeDate30Str,
+        verificationChecklist: updatedChecklist,
+        ...(checkoutApiResult?.tenant ? {
+          retentionPreferenceToken: checkoutApiResult.tenant.retentionPreferenceToken,
+        } : {}),
+      };
+
+      await onUpdateTenant(updatedTenant);
+      onAddActivity(
+        'tenant',
+        'Resident Checked Out',
+        `Staff confirmed check-out for ${pendingCheckOutTenant.name} (Unit ${pendingCheckOutTenant.roomNumber}) following upload of ${recentCheckOutPhotos.length} check-out inspection photo(s).`
+      );
+
+      showToast(`Resident ${pendingCheckOutTenant.name} checked out successfully. Moved to Checked-Out.`, 'success');
+      setFilterStatus('Checked-Out');
+      setShowCheckOutConfirmationModal(false);
+      setPendingCheckOutTenant(null);
+      setRecentCheckOutPhotos([]);
+    } catch (err: any) {
+      console.error('Check-out confirmation failed:', err);
+      showToast(`Check-out failed: ${err.message || 'Server error'}`, 'error');
+    } finally {
+      setIsConfirmingCheckOut(false);
+    }
+  };
+
+  const handleCancelCheckOutModal = () => {
+    setShowCheckOutConfirmationModal(false);
+    showToast(`Check-out photos saved. ${pendingCheckOutTenant?.name || 'Resident'} remains Checked-In.`, 'info');
+    setPendingCheckOutTenant(null);
+    setRecentCheckOutPhotos([]);
+  };
+
   const handleSelectTenant = (tenantId: string) => {
     setSelectedTenantId(tenantId);
     setTimeout(() => {
@@ -569,15 +828,39 @@ export default function TenantsView({
     }, 100);
   };
 
-  // Filter tenants by search term and status
+  // Filter tenants by search term, status, and check-in / check-out calendar dates
   const filteredTenants = tenants.filter(t => {
-    const matchesSearch = t.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          t.id.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          t.roomNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          t.building.toLowerCase().includes(searchTerm.toLowerCase());
+    const q = (searchTerm || '').toLowerCase();
+    const name = (t.name || '').toLowerCase();
+    const id = (t.id || '').toLowerCase();
+    const room = (t.roomNumber || '').toLowerCase();
+    const bldg = (t.building || t.propertyLocation || '').toLowerCase();
+    const matchesSearch = !q || name.includes(q) || id.includes(q) || room.includes(q) || bldg.includes(q);
     
-    if (filterStatus === 'All') return matchesSearch;
-    return matchesSearch && t.status === filterStatus;
+    if (!matchesSearch) return false;
+    if (filterStatus !== 'All' && t.status !== filterStatus) return false;
+
+    // Calendar Date Filtering (Check-in, Check-out, or Active Stay Period)
+    if (dateFilterStart || dateFilterEnd) {
+      const checkIn = t.contractStartDate ? String(t.contractStartDate).split('T')[0] : '';
+      const checkOut = t.contractEndDate ? String(t.contractEndDate).split('T')[0] : '';
+
+      if (dateFilterMode === 'checkin') {
+        if (!checkIn) return false;
+        if (dateFilterStart && checkIn < dateFilterStart) return false;
+        if (dateFilterEnd && checkIn > dateFilterEnd) return false;
+      } else if (dateFilterMode === 'checkout') {
+        if (!checkOut) return false;
+        if (dateFilterStart && checkOut < dateFilterStart) return false;
+        if (dateFilterEnd && checkOut > dateFilterEnd) return false;
+      } else if (dateFilterMode === 'staying') {
+        // Resident is actively staying if stay period overlaps with selected filter range
+        if (dateFilterStart && checkOut && checkOut < dateFilterStart) return false;
+        if (dateFilterEnd && checkIn && checkIn > dateFilterEnd) return false;
+      }
+    }
+
+    return true;
   });
 
   // Sort the filtered tenants based on active sortRules hierarchy
@@ -783,6 +1066,28 @@ export default function TenantsView({
             ))}
           </div>
           <div className="flex items-center flex-wrap gap-2 shrink-0">
+            {/* Calendar Filter Button */}
+            <button 
+              onClick={() => setShowCalendarFilter(!showCalendarFilter)}
+              className={`px-4 py-2 border rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                showCalendarFilter || isDateFilterActive
+                  ? 'bg-brand-primary text-white border-brand-primary hover:bg-[#4E4E37]' 
+                  : 'bg-brand-surface text-brand-primary hover:bg-[#E5E0D8] border border-brand-border'
+              }`}
+              title="Filter residents by Check-In, Check-Out, or Active Stay calendar dates"
+            >
+              <Calendar className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {isDateFilterActive 
+                  ? `${dateFilterMode === 'checkin' ? 'Check-In' : dateFilterMode === 'checkout' ? 'Check-Out' : 'Stay'}: ${dateFilterStart || 'Any'} → ${dateFilterEnd || 'Any'}`
+                  : 'Calendar Filter'}
+              </span>
+              {isDateFilterActive && (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-mono font-bold">
+                  {filteredTenants.length}
+                </span>
+              )}
+            </button>
             <button 
               onClick={() => setShowSortManager(!showSortManager)}
               className={`px-4 py-2 border rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
@@ -796,9 +1101,9 @@ export default function TenantsView({
               <span>Sort ({sortRules.length})</span>
             </button>
             <button 
-              onClick={handleDownloadCSV}
+              onClick={() => setShowExportModal(true)}
               className="px-4 py-2 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-              title="Download resident list in CSV format"
+              title="Export resident list with timeline filter (Monthly, Custom, All-Time)"
             >
               <Download className="h-3.5 w-3.5 text-natural-orange shrink-0" />
               <span>Export CSV</span>
@@ -972,6 +1277,353 @@ export default function TenantsView({
           </div>
         )}
 
+        {/* Active Date Filter Pill Banner */}
+        {isDateFilterActive && (
+          <div className="bg-amber-50/80 border border-amber-200/90 rounded-2xl p-3 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 animate-fade-in shadow-2xs">
+            <div className="flex items-center space-x-2.5">
+              <span className="p-1.5 bg-amber-200/70 text-amber-900 rounded-lg shrink-0">
+                <CalendarDays className="h-4 w-4" />
+              </span>
+              <div className="leading-tight">
+                <span className="font-bold">
+                  Active Calendar Filter: {dateFilterMode === 'checkin' ? 'Move-In / Check-In Date' : dateFilterMode === 'checkout' ? 'Move-Out / Check-Out Date' : 'Active Resident Stay Window'}
+                </span>
+                <div className="text-[11px] text-amber-800 font-medium mt-0.5">
+                  Range: <span className="font-mono font-bold">{dateFilterStart || 'Beginning'}</span> &rarr; <span className="font-mono font-bold">{dateFilterEnd || 'Ongoing'}</span> &bull; Showing <strong className="font-bold text-amber-950">{sortedAndFilteredTenants.length}</strong> of <strong>{tenants.length}</strong> residents.
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button 
+                onClick={() => setShowCalendarFilter(true)}
+                className="px-2.5 py-1 bg-white hover:bg-amber-100/60 border border-amber-300 text-amber-900 text-[11px] font-bold rounded-lg cursor-pointer transition-colors"
+              >
+                Modify Dates
+              </button>
+              <button 
+                onClick={handleClearDateFilter}
+                className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-1 shadow-2xs"
+              >
+                <X className="h-3 w-3" />
+                <span>Clear Filter</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Check-In / Check-Out Calendar Filter Panel */}
+        {showCalendarFilter && (
+          <div className="bg-white border-2 border-brand-primary/20 rounded-3xl p-5 shadow-brand space-y-5 animate-fade-in">
+            {/* Header */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-brand-border/80 pb-3.5">
+              <div className="flex items-center space-x-3">
+                <div className="p-2.5 bg-brand-surface rounded-2xl text-brand-primary border border-brand-border shrink-0 shadow-xs">
+                  <CalendarDays className="h-5 w-5" />
+                </div>
+                <div>
+                  <h4 className="font-serif font-bold text-brand-dark text-base">Check-In & Check-Out Calendar Filter</h4>
+                  <p className="text-[11px] text-brand-secondary font-medium">Filter resident leaseholders by their Move-In (Check-In), Move-Out (Check-Out), or Active Stay dates.</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowCalendarFilter(false)}
+                  className="p-1.5 rounded-xl text-brand-stone hover:text-brand-dark hover:bg-brand-surface border border-brand-border cursor-pointer transition-colors"
+                  title="Close Calendar Filter"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Filter Mode Switcher */}
+            <div className="space-y-1.5">
+              <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">1. Select Filter Mode</label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {[
+                  { mode: 'checkin' as const, label: 'Check-In Date', desc: 'Residents moving in within range', icon: '📥' },
+                  { mode: 'checkout' as const, label: 'Check-Out Date', desc: 'Residents moving out within range', icon: '📤' },
+                  { mode: 'staying' as const, label: 'Active Stay Period', desc: 'Residents staying during range', icon: '🗓️' },
+                ].map((item) => (
+                  <button
+                    key={item.mode}
+                    onClick={() => setDateFilterMode(item.mode)}
+                    className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                      dateFilterMode === item.mode
+                        ? 'bg-brand-primary text-white border-brand-primary shadow-brand'
+                        : 'bg-brand-surface text-brand-secondary hover:text-brand-dark hover:bg-[#E5E0D8]/60 border-brand-border'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-2">
+                      <span className="text-sm">{item.icon}</span>
+                      <span className="text-xs font-bold">{item.label}</span>
+                    </div>
+                    <p className={`text-[10px] mt-1 font-medium ${dateFilterMode === item.mode ? 'text-[#E5E0D8]/90' : 'text-brand-stone'}`}>
+                      {item.desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Presets Row */}
+            <div className="space-y-1.5">
+              <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">2. Quick Presets</label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'today' as const, label: 'Today' },
+                  { id: 'this_month' as const, label: 'This Month' },
+                  { id: 'next_month' as const, label: 'Next Month' },
+                  { id: 'next_30' as const, label: 'Next 30 Days' },
+                  { id: 'next_90' as const, label: 'Next 90 Days' },
+                  { id: 'all' as const, label: 'Clear Dates (All)' },
+                ].map(p => (
+                  <button
+                    key={p.id}
+                    onClick={() => handleApplyPreset(p.id)}
+                    className="px-3 py-1.5 bg-brand-surface hover:bg-brand-bg text-brand-dark hover:text-brand-primary border border-brand-border rounded-xl text-xs font-semibold cursor-pointer transition-colors shadow-2xs"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Main Calendar & Range Selector Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
+              
+              {/* Left Side: Visual Interactive Month Calendar (7 cols) */}
+              <div className="lg:col-span-7 bg-brand-surface/40 p-4 rounded-2xl border border-brand-border/80 space-y-3">
+                {/* Month Navigation */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={handlePrevCalMonth}
+                      className="p-1.5 rounded-lg bg-white border border-brand-border text-brand-dark hover:bg-brand-surface cursor-pointer shadow-2xs"
+                      title="Previous Month"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <span className="font-serif font-bold text-sm text-brand-dark tracking-tight min-w-[130px] text-center">
+                      {MONTH_NAMES[calFilterMonth]} {calFilterYear}
+                    </span>
+                    <button
+                      onClick={handleNextCalMonth}
+                      className="p-1.5 rounded-lg bg-white border border-brand-border text-brand-dark hover:bg-brand-surface cursor-pointer shadow-2xs"
+                      title="Next Month"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center space-x-1.5">
+                    <button
+                      onClick={() => {
+                        const now = new Date();
+                        setCalFilterYear(now.getFullYear());
+                        setCalFilterMonth(now.getMonth());
+                      }}
+                      className="px-2.5 py-1 text-[10px] font-bold bg-white hover:bg-brand-surface border border-brand-border text-brand-secondary rounded-lg cursor-pointer transition-colors"
+                    >
+                      Jump to Today
+                    </button>
+                  </div>
+                </div>
+
+                {/* Days of Week Header */}
+                <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-brand-stone uppercase tracking-wider">
+                  <div>Mon</div>
+                  <div>Tue</div>
+                  <div>Wed</div>
+                  <div>Thu</div>
+                  <div>Fri</div>
+                  <div>Sat</div>
+                  <div>Sun</div>
+                </div>
+
+                {/* Calendar Grid Days */}
+                <div className="grid grid-cols-7 gap-1">
+                  {calendarCells.map((cell, idx) => {
+                    const events = calendarDayEvents.get(cell.dateStr);
+                    const checkInCount = events?.checkIns.length || 0;
+                    const checkOutCount = events?.checkOuts.length || 0;
+
+                    const isSelected = isDateFilterActive && (
+                      (dateFilterStart && dateFilterEnd && cell.dateStr >= dateFilterStart && cell.dateStr <= dateFilterEnd) ||
+                      (cell.dateStr === dateFilterStart || cell.dateStr === dateFilterEnd)
+                    );
+
+                    const isBoundary = cell.dateStr === dateFilterStart || cell.dateStr === dateFilterEnd;
+
+                    return (
+                      <button
+                        key={`${cell.dateStr}-${idx}`}
+                        type="button"
+                        onClick={() => handleCalendarDayClick(cell.dateStr)}
+                        className={`min-h-[52px] p-1 rounded-xl flex flex-col justify-between items-center text-xs transition-all relative border cursor-pointer ${
+                          !cell.isCurrentMonth ? 'opacity-35 bg-transparent border-transparent' : 'bg-white'
+                        } ${
+                          isBoundary
+                            ? 'bg-brand-primary text-white border-brand-primary font-bold shadow-xs scale-102 z-10'
+                            : isSelected
+                            ? 'bg-brand-primary/10 text-brand-primary border-brand-primary/40 font-semibold'
+                            : cell.isCurrentMonth
+                            ? 'border-brand-border/60 hover:border-brand-primary hover:bg-brand-surface/70 text-brand-dark'
+                            : 'border-transparent'
+                        }`}
+                        title={`${cell.dateStr} — ${checkInCount} Check-In(s), ${checkOutCount} Check-Out(s). Click to filter.`}
+                      >
+                        <span className={`text-[11px] font-mono leading-none ${isBoundary ? 'text-white font-bold' : ''}`}>
+                          {cell.dayNum}
+                        </span>
+
+                        {/* Movement Badges */}
+                        <div className="flex flex-col gap-0.5 w-full items-center">
+                          {checkInCount > 0 && (
+                            <span className={`px-1 py-0.2 rounded text-[8px] font-bold leading-tight truncate max-w-full ${
+                              isBoundary ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+                            }`}>
+                              📥 {checkInCount} in
+                            </span>
+                          )}
+                          {checkOutCount > 0 && (
+                            <span className={`px-1 py-0.2 rounded text-[8px] font-bold leading-tight truncate max-w-full ${
+                              isBoundary ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+                            }`}>
+                              📤 {checkOutCount} out
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Calendar Grid Legend */}
+                <div className="flex flex-wrap items-center justify-between text-[10px] text-brand-stone pt-2 border-t border-brand-border/60">
+                  <div className="flex items-center gap-3">
+                    <span className="flex items-center gap-1 font-medium">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                      <span>Check-In</span>
+                    </span>
+                    <span className="flex items-center gap-1 font-medium">
+                      <span className="h-2 w-2 rounded-full bg-amber-500" />
+                      <span>Check-Out</span>
+                    </span>
+                    <span className="flex items-center gap-1 font-medium">
+                      <span className="h-2 w-2 rounded-full bg-brand-primary" />
+                      <span>Selected Range</span>
+                    </span>
+                  </div>
+                  <span className="italic">Click a date to select start, click another for range.</span>
+                </div>
+              </div>
+
+              {/* Right Side: Manual Range Inputs & Matching Preview (5 cols) */}
+              <div className="lg:col-span-5 flex flex-col justify-between space-y-4 bg-brand-surface/30 p-4 rounded-2xl border border-brand-border/80">
+                <div className="space-y-3.5">
+                  <h5 className="text-xs font-bold text-brand-dark uppercase tracking-wider font-sans border-b border-brand-border pb-1.5 flex items-center justify-between">
+                    <span>Date Range Parameters</span>
+                    {isDateFilterActive && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-primary text-white">
+                        Active Filter
+                      </span>
+                    )}
+                  </h5>
+
+                  {/* Start & End Date Inputs */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">From Date</label>
+                      <input
+                        type="date"
+                        value={dateFilterStart}
+                        onChange={(e) => {
+                          setDateFilterStart(e.target.value);
+                          if (e.target.value) {
+                            const [y, m] = e.target.value.split('-');
+                            setCalFilterYear(parseInt(y));
+                            setCalFilterMonth(parseInt(m) - 1);
+                          }
+                        }}
+                        className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs font-semibold text-brand-dark focus:outline-none focus:border-brand-primary font-mono shadow-2xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">To Date</label>
+                      <input
+                        type="date"
+                        value={dateFilterEnd}
+                        onChange={(e) => {
+                          setDateFilterEnd(e.target.value);
+                          if (e.target.value) {
+                            const [y, m] = e.target.value.split('-');
+                            setCalFilterYear(parseInt(y));
+                            setCalFilterMonth(parseInt(m) - 1);
+                          }
+                        }}
+                        className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs font-semibold text-brand-dark focus:outline-none focus:border-brand-primary font-mono shadow-2xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Matching Residents Preview Counter */}
+                  <div className="p-3 bg-white rounded-xl border border-brand-border space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-brand-dark">Matching Directory Count:</span>
+                      <span className="font-mono font-bold text-brand-primary text-sm px-2 py-0.5 rounded-lg bg-brand-surface border border-brand-border">
+                        {filteredTenants.length} / {tenants.length}
+                      </span>
+                    </div>
+
+                    <div className="max-h-[160px] overflow-y-auto space-y-1.5 pr-1 divide-y divide-brand-border/40">
+                      {filteredTenants.length === 0 ? (
+                        <p className="text-[11px] text-brand-stone italic py-2 text-center">
+                          No residents match the selected date parameters.
+                        </p>
+                      ) : (
+                        filteredTenants.map(t => (
+                          <div key={t.id} className="pt-1.5 first:pt-0 flex items-center justify-between text-[11px]">
+                            <div className="truncate mr-2">
+                              <span className="font-bold text-brand-dark block truncate">{t.name}</span>
+                              <span className="text-[10px] text-brand-stone truncate">Unit {t.roomNumber} &bull; {t.building}</span>
+                            </div>
+                            <div className="text-right text-[10px] font-mono shrink-0">
+                              <span className="text-emerald-700 font-bold block">{t.contractStartDate}</span>
+                              <span className="text-amber-700 font-semibold block">&rarr; {t.contractEndDate}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer Controls */}
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-brand-border">
+                  <button
+                    type="button"
+                    onClick={handleClearDateFilter}
+                    disabled={!isDateFilterActive}
+                    className="px-3 py-2 bg-white hover:bg-brand-bg text-brand-secondary border border-brand-border rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    Reset Filter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCalendarFilter(false)}
+                    className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold transition-all shadow-brand cursor-pointer flex items-center space-x-1.5"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Apply & Close</span>
+                  </button>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        )}
+
         {/* Main Grid Layout: Left Table (col-span-2) & Right Detail Drawer (col-span-1) */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
           {/* Left Column (Data Table) */}
@@ -1036,15 +1688,30 @@ export default function TenantsView({
                             <p className="text-[10px] text-brand-secondary">{t.building}</p>
                           </td>
                           <td className="px-6 py-4">
-                            <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 ${
-                              t.status === 'Checked-In' 
-                                ? 'bg-brand-surface text-brand-primary border border-brand-border' 
-                                : t.status === 'Pending'
-                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                : 'bg-brand-bg text-brand-secondary border border-brand-border'
-                            }`}>
-                              {t.status}
-                            </span>
+                            <div className="flex flex-col items-start space-y-1">
+                              <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 ${
+                                t.status === 'Checked-In' 
+                                  ? 'bg-brand-surface text-brand-primary border border-brand-border' 
+                                  : t.status === 'Pending'
+                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  : 'bg-brand-bg text-brand-secondary border border-brand-border'
+                              }`}>
+                                {t.status}
+                              </span>
+                              {t.status === 'Checked-Out' && (
+                                t.dataPurgedAt ? (
+                                  <span className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap">
+                                    <Trash2 className="h-2.5 w-2.5 text-rose-600" />
+                                    <span>Purged (TTL) ✅</span>
+                                  </span>
+                                ) : t.scheduledDataPurgeDate ? (
+                                  <span className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-purple-50 text-purple-800 border border-purple-200 font-mono whitespace-nowrap" title={`Scheduled automated data purge on ${t.scheduledDataPurgeDate}`}>
+                                    <Clock className="h-2.5 w-2.5 text-purple-600" />
+                                    <span>TTL: {t.scheduledDataPurgeDate.split('T')[0]} ({t.dataRetentionDays || 30}d)</span>
+                                  </span>
+                                ) : null
+                              )}
+                            </div>
                           </td>
                           <td className="px-6 py-4">
                             <div className="flex items-center space-x-1.5">
@@ -1110,13 +1777,33 @@ export default function TenantsView({
                                     </div>
                                     {t.activeAddOns && t.activeAddOns.length > 0 && (
                                       <div className="pt-2 border-t border-brand-border/40">
-                                        <span className="text-[10px] font-bold text-brand-stone block mb-1 font-mono uppercase tracking-wider">Active Amenities:</span>
+                                        <span className="text-[10px] font-bold text-brand-stone block mb-1 font-mono uppercase tracking-wider">Active Add-on Services:</span>
                                         <div className="flex flex-wrap gap-1">
                                           {t.activeAddOns.map(addon => (
                                             <span key={addon} className="px-1.5 py-0.5 bg-brand-surface border border-brand-border text-brand-secondary rounded text-[9px] font-semibold">
                                               {addon}
                                             </span>
                                           ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                    {t.status === 'Checked-Out' && (
+                                      <div className="pt-2 border-t border-brand-border/40 space-y-1">
+                                        <span className="text-[10px] font-bold text-brand-stone block font-mono uppercase tracking-wider">Post-Checkout Retention &amp; TTL:</span>
+                                        <div className="text-[11px] space-y-0.5">
+                                          <p className="text-brand-dark">
+                                            Retention: <strong className="text-brand-primary">{t.dataPurgedAt ? 'Purged (TTL Applied)' : `${t.dataRetentionDays || 30} Days`}</strong>
+                                          </p>
+                                          {t.scheduledDataPurgeDate && !t.dataPurgedAt && (
+                                            <p className="text-brand-stone font-mono text-[10px]">
+                                              Scheduled Wipe: <span className="font-semibold text-brand-dark">{t.scheduledDataPurgeDate.split('T')[0]}</span>
+                                            </p>
+                                          )}
+                                          {t.dataPurgedAt && (
+                                            <p className="text-rose-700 font-mono text-[10px]">
+                                              Wiped on: {new Date(t.dataPurgedAt).toLocaleDateString()}
+                                            </p>
+                                          )}
                                         </div>
                                       </div>
                                     )}
@@ -1131,25 +1818,35 @@ export default function TenantsView({
                                       <h4 className="text-[11px] font-bold uppercase tracking-wider text-brand-stone font-mono">Uploaded Documents</h4>
                                     </div>
                                     <span className="text-[9px] font-bold bg-brand-surface border border-brand-border text-brand-secondary px-2 py-0.5 rounded-full font-mono">
-                                      {(t.idDocumentUrl ? 1 : 0) + (t.contractFileName ? 1 : 1) + (t.additionalDocs?.length || 0)} files
+                                      {(t.idDocumentUrl && t.idDocumentUrl !== '' ? 1 : 0) + (t.contractFileName || t.contractUrl ? 1 : 0) + (t.additionalDocs?.length || 0)} files
                                     </span>
                                   </div>
                                   <div className="space-y-2">
                                     {/* Government ID */}
                                     <div className="p-2.5 bg-white border border-brand-border/50 rounded-xl flex items-center justify-between text-[11px]">
                                       <div className="min-w-0 pr-2">
-                                        <p className="text-[9px] font-bold text-brand-stone uppercase">Government ID</p>
-                                        <p className="font-bold text-brand-dark truncate">{t.idDocumentUrl || 'No ID on file'}</p>
+                                        <p className="text-[9px] font-bold text-brand-stone uppercase">Government ID / Passport</p>
+                                        <p className="font-bold text-brand-dark truncate">
+                                          {t.idDocumentUrl === PII_WIPED_LABEL || t.isPiiWiped
+                                            ? 'Passport / ID (Wiped per 48h GDPR Policy)'
+                                            : (t.idDocumentUrl || 'No ID on file')}
+                                        </p>
                                         <span className={`text-[9px] font-bold ${
-                                          t.idDocumentVerified === true 
+                                          t.idVerificationStatus === 'reviewed' || t.idDocumentVerified === true || t.isPiiWiped || t.idDocumentUrl === PII_WIPED_LABEL
                                             ? 'text-emerald-700' 
+                                            : !t.idDocumentUrl
+                                            ? 'text-brand-stone'
                                             : t.idDocumentVerified === false 
                                             ? 'text-rose-700' 
-                                            : t.idDocumentUrl 
-                                            ? 'text-amber-700' 
-                                            : 'text-brand-stone'
+                                            : 'text-amber-700'
                                         }`}>
-                                          {t.idDocumentUrl ? (t.idDocumentVerified === true ? 'Verified' : t.idDocumentVerified === false ? 'Rejected' : 'Pending Verification') : 'Missing'}
+                                          {t.idVerificationStatus === 'reviewed' || t.idDocumentVerified === true || t.isPiiWiped || t.idDocumentUrl === PII_WIPED_LABEL
+                                            ? 'Reviewed ✅'
+                                            : !t.idDocumentUrl
+                                            ? 'Awaiting Upload'
+                                            : t.idDocumentVerified === false 
+                                            ? 'Rejected ❌' 
+                                            : 'Awaiting Review (48h Window)'}
                                         </span>
                                       </div>
                                       {t.idDocumentUrl && (
@@ -1179,30 +1876,44 @@ export default function TenantsView({
                                     <div className="p-2.5 bg-white border border-brand-border/50 rounded-xl flex items-center justify-between text-[11px]">
                                       <div className="min-w-0 pr-2">
                                         <p className="text-[9px] font-bold text-brand-stone uppercase">Lease Contract</p>
-                                        <p className="font-bold text-brand-dark truncate">{t.contractFileName || 'lease_agreement_draft.pdf'}</p>
-                                        <span className={`text-[9px] font-bold ${t.contractVerified ? 'text-emerald-700' : 'text-amber-700'}`}>
-                                          {t.contractVerified ? 'Signed & Countersigned' : 'Draft / Awaiting Sign'}
+                                        <p className="font-bold text-brand-dark truncate">
+                                          {t.contractFileName || (t.contractUrl ? 'Lease_Agreement.pdf' : 'No contract on file')}
+                                        </p>
+                                        <span className={`text-[9px] font-bold ${
+                                          t.contractVerified 
+                                            ? 'text-emerald-700' 
+                                            : t.contractFileName || t.contractUrl
+                                            ? 'text-amber-700'
+                                            : 'text-brand-stone'
+                                        }`}>
+                                          {t.contractVerified 
+                                            ? 'Signed & Countersigned' 
+                                            : t.contractFileName || t.contractUrl
+                                            ? 'Draft / Awaiting Sign'
+                                            : 'Not generated / No contract'}
                                         </span>
                                       </div>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleSelectTenant(t.id);
-                                          openDocumentPreview(
-                                            t.contractFileName || 'lease_agreement.pdf',
-                                            'contract',
-                                            t.contractUrl,
-                                            undefined,
-                                            undefined,
-                                            undefined,
-                                            t.contractDownloadUrl
-                                          );
-                                        }}
-                                        className="px-2 py-1 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-secondary rounded text-[10px] font-bold cursor-pointer shrink-0"
-                                      >
-                                        Inspect
-                                      </button>
+                                      {(t.contractFileName || t.contractUrl) && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSelectTenant(t.id);
+                                            openDocumentPreview(
+                                              t.contractFileName || 'lease_agreement.pdf',
+                                              'contract',
+                                              t.contractUrl,
+                                              undefined,
+                                              undefined,
+                                              undefined,
+                                              t.contractDownloadUrl
+                                            );
+                                          }}
+                                          className="px-2 py-1 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-secondary rounded text-[10px] font-bold cursor-pointer shrink-0"
+                                        >
+                                          Inspect
+                                        </button>
+                                      )}
                                     </div>
 
                                     {/* Additional Compliance Documents */}
@@ -1373,7 +2084,7 @@ export default function TenantsView({
                   <div>
                     <h5 className="text-xs font-bold text-amber-900 font-serif">Pending Suite Allocation</h5>
                     <p className="text-[10px] text-amber-800 leading-relaxed font-medium">
-                      This resident is awaiting suite assignment to gain portal access and start checked-in co-living features.
+                      This resident is awaiting suite assignment to gain portal access and start checked-in Seven Rocks GmbH features.
                     </p>
                   </div>
                 </div>
@@ -1401,9 +2112,9 @@ export default function TenantsView({
                   const updated: Tenant = {
                     ...selectedTenant,
                     roomNumber: assignRoomNum.trim(),
-                    building: assignPropertyLocation.trim() || 'Seven Rocks',
+                    building: 'Seven Rocks',
                     propertyType: assignPropertyType,
-                    propertyLocation: assignPropertyLocation.trim(),
+                    propertyLocation: 'Seven Rocks',
                     contractStartDate: assignStartDate,
                     contractEndDate: assignEndDate,
                     contractLengthMonths: calculatedLength,
@@ -1414,7 +2125,7 @@ export default function TenantsView({
                   onAddActivity(
                     'tenant',
                     'Assigned Unit & Checked-In',
-                    `Admin approved application & checked-in ${selectedTenant.name}. Assigned ${assignPropertyType} at ${assignPropertyLocation.trim() || 'Seven Rocks'} (Unit: ${assignRoomNum.trim()}) for dates ${assignStartDate} to ${assignEndDate} (${calculatedLength} months).`
+                    `Admin approved application & checked-in ${selectedTenant.name}. Assigned ${assignPropertyType} at Seven Rocks (Unit: ${assignRoomNum.trim()}) for dates ${assignStartDate} to ${assignEndDate} (${calculatedLength} months).`
                   );
                   showToast(`Room ${assignRoomNum.trim()} allocated to ${selectedTenant.name}! Move-In Escrow Invoice generated.`);
                   setAssignRoomNum('');
@@ -1429,23 +2140,21 @@ export default function TenantsView({
                         onChange={(e) => setAssignPropertyType(e.target.value)}
                         className="w-full bg-white border border-amber-200 rounded-lg p-1.5 text-[10px] font-semibold text-brand-dark focus:outline-none"
                       >
-                        <option value="Co-Living">Co-Living</option>
-                        <option value="Apartment">Apartment</option>
-                        <option value="Penthouse">Penthouse</option>
-                        <option value="Suite">Suite</option>
-                        <option value="Studio">Studio</option>
-                        <option value="Room">Room</option>
-                        <option value="Other">Other</option>
+                        <option value="Small Studio 29m2">Small Studio 29m2</option>
+                        <option value="Standard Studio 33m2">Standard Studio 33m2</option>
+                        <option value="Large Studio 38m2">Large Studio 38m2</option>
+                        <option value="1BR Suite 44m2">1BR Suite 44m2</option>
+                        <option value="2BR Family Suite 64m2">2BR Family Suite 64m2</option>
                       </select>
                     </div>
                     <div className="space-y-1">
-                      <label className="block font-bold text-amber-900">Property Location (Optional)</label>
+                      <label className="block font-bold text-amber-900">Property Location</label>
                       <input 
                         type="text" 
-                        placeholder="e.g. Seven Rocks"
-                        value={assignPropertyLocation}
-                        onChange={(e) => setAssignPropertyLocation(e.target.value)}
-                        className="w-full bg-white border border-amber-200 rounded-lg p-1.5 text-[10px] font-semibold text-brand-dark focus:outline-none"
+                        value="Seven Rocks"
+                        readOnly
+                        disabled
+                        className="w-full bg-slate-100 border border-amber-200 rounded-lg p-1.5 text-[10px] font-semibold text-slate-500 cursor-not-allowed focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1521,6 +2230,19 @@ export default function TenantsView({
                   }`}>
                     {selectedTenant.status}
                   </span>
+                  {selectedTenant.status === 'Checked-Out' && (
+                    selectedTenant.dataPurgedAt ? (
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                        <Trash2 className="h-2.5 w-2.5 text-rose-600" />
+                        <span>TTL: Purged ✅</span>
+                      </span>
+                    ) : selectedTenant.scheduledDataPurgeDate ? (
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-purple-50 text-purple-800 border border-purple-200 font-mono">
+                        <Clock className="h-2.5 w-2.5 text-purple-600" />
+                        <span>TTL: {selectedTenant.scheduledDataPurgeDate.split('T')[0]} ({selectedTenant.dataRetentionDays || 30}d)</span>
+                      </span>
+                    ) : null
+                  )}
                 </div>
               </div>
 
@@ -1538,7 +2260,7 @@ export default function TenantsView({
                   <MapPin className="h-3.5 w-3.5 text-brand-stone" />
                   <span className="font-semibold text-brand-dark">{selectedTenant.roomNumber || 'No unit assigned'}</span>
                   <span className="text-[10px] text-brand-stone font-medium">
-                    ({selectedTenant.propertyType || 'Co-Living'} • {selectedTenant.propertyLocation || selectedTenant.building})
+                    ({selectedTenant.propertyType || 'Standard Studio 33m2'} • {selectedTenant.propertyLocation || selectedTenant.building || 'Seven Rocks'})
                   </span>
                 </div>
                 <div className="flex items-center space-x-2 text-xs text-brand-secondary">
@@ -1558,7 +2280,7 @@ export default function TenantsView({
               <div className="flex items-center justify-between">
                 <h5 className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Document & Contract Vault</h5>
                 <span className="text-[9px] font-bold bg-brand-primary text-[#F9F8F6] px-2.5 py-1 rounded-full font-mono whitespace-nowrap shrink-0">
-                  {(selectedTenant.idDocumentUrl ? 1 : 0) + 1 + (selectedTenant.additionalDocs?.length || 0)} Documents
+                  {(selectedTenant.idDocumentUrl && selectedTenant.idDocumentUrl !== '' ? 1 : 0) + (selectedTenant.contractFileName || selectedTenant.contractUrl ? 1 : 0) + (selectedTenant.additionalDocs?.length || 0)} Documents
                 </span>
               </div>
 
@@ -1569,7 +2291,7 @@ export default function TenantsView({
                   <div className="flex items-center space-x-2.5 min-w-0">
                     {selectedTenant.idDocumentVerified === true ? (
                       <ShieldCheck className="h-4.5 w-4.5 text-brand-primary shrink-0" />
-                    ) : selectedTenant.idDocumentVerified === false ? (
+                    ) : selectedTenant.idDocumentUrl && selectedTenant.idDocumentVerified === false ? (
                       <AlertTriangle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
                     ) : selectedTenant.idDocumentUrl ? (
                       <Clock className="h-4.5 w-4.5 text-amber-500 shrink-0" />
@@ -1577,18 +2299,28 @@ export default function TenantsView({
                       <AlertCircle className="h-4.5 w-4.5 text-brand-stone shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <p className="text-[11px] font-bold text-brand-stone uppercase tracking-wider">Government ID</p>
+                      <p className="text-[11px] font-bold text-brand-stone uppercase tracking-wider">Government ID / Passport</p>
                       <p className="text-xs font-semibold text-brand-dark truncate">
-                        {selectedTenant.idDocumentUrl ? (
+                        {selectedTenant.dataPurgedAt ? (
+                          <span className="text-rose-700 font-medium">Passport / ID &amp; Financial Data Purged (TTL Policy)</span>
+                        ) : selectedTenant.idDocumentUrl === PII_WIPED_LABEL || selectedTenant.isPiiWiped ? (
+                          <span className="text-brand-dark font-medium">Passport / ID (Wiped per 48h Policy)</span>
+                        ) : selectedTenant.idDocumentUrl ? (
                           selectedTenant.idDocumentUrl.split('/').pop()?.replace(/^\d+-/, '') || selectedTenant.idDocumentUrl
                         ) : (
                           <span className="text-brand-stone italic font-normal">No ID document uploaded yet</span>
                         )}
                       </p>
                       {selectedTenant.idDocumentUrl ? (
-                        selectedTenant.idDocumentVerified === true ? (
-                          <p className="text-[9px] text-brand-primary font-bold flex items-center gap-1">
-                            Approved & Verified
+                        selectedTenant.dataPurgedAt ? (
+                          <p className="text-[9px] text-rose-700 font-bold flex items-center gap-1">
+                            <Trash2 className="h-3 w-3 text-rose-600" />
+                            Purged via Post-Checkout TTL
+                          </p>
+                        ) : selectedTenant.idVerificationStatus === 'reviewed' || selectedTenant.idDocumentVerified === true || selectedTenant.isPiiWiped || selectedTenant.idDocumentUrl === PII_WIPED_LABEL ? (
+                          <p className="text-[9px] text-emerald-700 font-bold flex items-center gap-1">
+                            <Check className="h-3 w-3 text-emerald-600" />
+                            Reviewed (Passport &amp; PII Wiped)
                           </p>
                         ) : selectedTenant.idDocumentVerified === false ? (
                           <p className="text-[9px] text-rose-700 font-bold flex items-center gap-1">
@@ -1596,7 +2328,7 @@ export default function TenantsView({
                           </p>
                         ) : (
                           <p className="text-[9px] text-amber-700 font-semibold flex items-center gap-1">
-                            Awaiting Verification
+                            Awaiting Review (48h Auto-Wipe)
                           </p>
                         )
                       ) : (
@@ -1630,17 +2362,21 @@ export default function TenantsView({
                   <div className="flex items-center space-x-2.5 min-w-0">
                     {selectedTenant.contractVerified === true ? (
                       <ShieldCheck className="h-4.5 w-4.5 text-brand-primary shrink-0" />
-                    ) : selectedTenant.contractVerified === false ? (
+                    ) : (selectedTenant.contractFileName || selectedTenant.contractUrl) && selectedTenant.contractVerified === false ? (
                       <AlertTriangle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
-                    ) : (
+                    ) : selectedTenant.contractFileName || selectedTenant.contractUrl ? (
                       <Clock className="h-4.5 w-4.5 text-amber-500 shrink-0" />
+                    ) : (
+                      <FileText className="h-4.5 w-4.5 text-brand-stone shrink-0" />
                     )}
                     <div className="min-w-0">
                       <p className="text-[11px] font-bold text-brand-stone uppercase tracking-wider">Lease Contract</p>
                       <p className="text-xs font-semibold text-brand-dark truncate">
-                        {selectedTenant.contractFileName || "lease_agreement_draft.pdf"}
+                        {selectedTenant.contractFileName || (selectedTenant.contractUrl ? 'Lease_Agreement.pdf' : (
+                          <span className="text-brand-stone italic font-normal">No contract on file</span>
+                        ))}
                       </p>
-                      {selectedTenant.contractFileName ? (
+                      {selectedTenant.contractFileName || selectedTenant.contractUrl ? (
                         selectedTenant.contractVerified === true ? (
                           <p className="text-[9px] text-brand-primary font-bold flex items-center gap-1">
                             Signed & Approved
@@ -1655,27 +2391,29 @@ export default function TenantsView({
                           </p>
                         )
                       ) : (
-                        <p className="text-[9px] text-brand-stone font-medium">Unsigned draft generated</p>
+                        <p className="text-[9px] text-brand-stone font-medium">Awaiting upload or generation</p>
                       )}
                     </div>
                   </div>
-                  <button 
-                    type="button"
-                    onClick={() => {
-                      openDocumentPreview(
-                        selectedTenant.contractFileName || 'lease_agreement.pdf',
-                        'contract',
-                        selectedTenant.contractUrl,
-                        undefined,
-                        undefined,
-                        undefined,
-                        selectedTenant.contractDownloadUrl
-                      );
-                    }}
-                    className="text-[10px] font-bold text-brand-secondary hover:text-brand-primary bg-brand-surface border border-brand-border px-2.5 py-1 rounded-lg transition-all cursor-pointer shrink-0"
-                  >
-                    Inspect
-                  </button>
+                  {(selectedTenant.contractFileName || selectedTenant.contractUrl) && (
+                    <button 
+                      type="button"
+                      onClick={() => {
+                        openDocumentPreview(
+                          selectedTenant.contractFileName || 'lease_agreement.pdf',
+                          'contract',
+                          selectedTenant.contractUrl,
+                          undefined,
+                          undefined,
+                          undefined,
+                          selectedTenant.contractDownloadUrl
+                        );
+                      }}
+                      className="text-[10px] font-bold text-brand-secondary hover:text-brand-primary bg-brand-surface border border-brand-border px-2.5 py-1 rounded-lg transition-all cursor-pointer shrink-0"
+                    >
+                      Inspect
+                    </button>
+                  )}
                 </div>
 
                 {/* Additional Documents List */}
@@ -1815,10 +2553,15 @@ export default function TenantsView({
                   />
 
                   {isUploading ? (
-                    <div className="flex flex-col items-center space-y-2 py-2">
-                      <Loader2 className="h-8 w-8 text-brand-primary animate-spin" />
-                      <div className="space-y-0.5">
+                    <div className="flex flex-col items-center space-y-2.5 py-3 w-full max-w-xs">
+                      <div className="w-10 h-10 rounded-full bg-[#EAE7DF] animate-pulse skeleton-shimmer flex items-center justify-center">
+                        <UploadCloud className="h-5 w-5 text-brand-primary/60 animate-pulse" />
+                      </div>
+                      <div className="w-full space-y-1.5 text-center">
                         <p className="text-xs font-bold text-brand-primary">Uploading & verifying file...</p>
+                        <div className="w-full h-1.5 rounded-full bg-[#EAE7DF] overflow-hidden">
+                          <div className="h-full bg-brand-primary/70 rounded-full animate-pulse skeleton-shimmer w-2/3" />
+                        </div>
                         <p className="text-[10px] text-brand-stone font-medium">Securing file into Vault & updating database</p>
                       </div>
                     </div>
@@ -2111,6 +2854,13 @@ export default function TenantsView({
                       </div>
                     ))}
                     
+                    {isUploadingCheckIn && (
+                      <div className="h-14 rounded-lg border border-brand-border/60 bg-[#EAE7DF] animate-pulse skeleton-shimmer flex flex-col items-center justify-center gap-1">
+                        <div className="w-4 h-4 rounded bg-[#D5D1C6] animate-pulse skeleton-shimmer" />
+                        <span className="text-[7px] font-bold text-brand-secondary uppercase tracking-wider">Saving...</span>
+                      </div>
+                    )}
+                    
                     <label className={`border border-dashed border-brand-stone/60 hover:border-brand-primary bg-white hover:bg-brand-surface/40 h-14 rounded-lg flex flex-col items-center justify-center cursor-pointer transition-colors shadow-2xs ${isUploadingCheckIn ? 'opacity-60 pointer-events-none' : ''}`}>
                       {isUploadingCheckIn ? (
                         <Loader2 className="h-4 w-4 text-brand-primary animate-spin" />
@@ -2177,6 +2927,13 @@ export default function TenantsView({
                         </div>
                       </div>
                     ))}
+                    
+                    {isUploadingCheckOut && (
+                      <div className="h-14 rounded-lg border border-brand-border/60 bg-[#EAE7DF] animate-pulse skeleton-shimmer flex flex-col items-center justify-center gap-1">
+                        <div className="w-4 h-4 rounded bg-[#D5D1C6] animate-pulse skeleton-shimmer" />
+                        <span className="text-[7px] font-bold text-brand-secondary uppercase tracking-wider">Saving...</span>
+                      </div>
+                    )}
                     
                     <label className={`border border-dashed border-brand-stone/60 hover:border-brand-primary bg-white hover:bg-brand-surface/40 h-14 rounded-lg flex flex-col items-center justify-center cursor-pointer transition-colors shadow-2xs ${isUploadingCheckOut ? 'opacity-60 pointer-events-none' : ''}`}>
                       {isUploadingCheckOut ? (
@@ -2630,84 +3387,122 @@ export default function TenantsView({
 
                   {/* ID Document Preview Template */}
                   {activePreviewDoc.docType === 'id' ? (
+                    selectedTenant.idDocumentUrl === PII_WIPED_LABEL || selectedTenant.isPiiWiped || selectedTenant.idVerificationStatus === 'reviewed' ? (
+                      <div className="h-full w-full bg-linear-to-br from-slate-50 to-slate-100/70 p-6 flex flex-col justify-between relative text-slate-800">
+                        <div className="flex justify-between items-start border-b border-slate-300 pb-2">
+                          <div>
+                            <h5 className="text-[10px] font-black tracking-widest text-slate-900 uppercase font-mono">
+                              SEVEN ROCKS COMPLIANCE VAULT
+                            </h5>
+                            <h6 className="text-[9px] font-extrabold text-brand-primary font-serif italic tracking-wide">
+                              PII REVIEW &amp; 48-HOUR DATA PURGE COMPLIANCE
+                            </h6>
+                          </div>
+                          <div className="flex space-x-1 items-center">
+                            <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300">
+                              Status: Reviewed ✅
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="my-auto text-center space-y-3 py-6">
+                          <div className="h-12 w-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto border border-emerald-300 shadow-2xs">
+                            <ShieldCheck className="h-6 w-6" />
+                          </div>
+                          <div className="space-y-1">
+                            <h4 className="font-bold text-slate-900 text-sm">Passport / Identity Document Reviewed</h4>
+                            <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                              Personal Identifiable Information (PII) copy was verified by operations and has been permanently purged from server storage in accordance with the 48-hour privacy retention policy.
+                            </p>
+                          </div>
+                          <div className="inline-block bg-white p-3 rounded-xl border border-slate-200 text-[10px] text-slate-600 font-mono text-left space-y-1 shadow-2xs">
+                            <div>Resident: <strong className="text-slate-900">{selectedTenant.name}</strong></div>
+                            <div>Compliance Status: <span className="text-emerald-700 font-bold">Reviewed ✅</span></div>
+                            <div>Data Retention: <span className="text-slate-700">Wiped within 48h of registration</span></div>
+                          </div>
+                        </div>
+
+                        <div className="border-t border-slate-300 pt-1.5 flex justify-between items-end">
+                          <div className="font-mono text-[7px] text-slate-500">GDPR COMPLIANCE / DATA MINIMIZATION ART. 5(1)(c)</div>
+                          <div className="shrink-0 flex items-center space-x-1">
+                            <span className="text-[6px] font-black text-slate-400 font-mono">SEVEN ROCKS SECURE</span>
+                            <ShieldCheck className="h-3 w-3 text-brand-primary" />
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
                     <div className="h-full w-full bg-linear-to-br from-slate-50 to-slate-100/70 p-6 flex flex-col justify-between relative text-slate-800">
-                      {/* Passport / ID Card Header */}
                       <div className="flex justify-between items-start border-b border-slate-300 pb-2">
                         <div>
                           <h5 className="text-[10px] font-black tracking-widest text-slate-900 uppercase font-mono">
-                            {selectedTenant.phone.startsWith('+49') ? 'BUNDESREPUBLIK DEUTSCHLAND' : selectedTenant.phone.startsWith('+46') ? 'SVERIGE KONUNGARIKET' : 'EUROPEAN UNION RESIDENT'}
+                            SEVEN ROCKS COMPLIANCE VAULT
                           </h5>
                           <h6 className="text-[9px] font-extrabold text-brand-primary font-serif italic tracking-wide">
-                            {selectedTenant.idDocumentUrl.toLowerCase().includes('passport') ? 'REISEPASS / PASSPORT / COMPLIANCE DEED' : 'PERSONALAUSWEIS / IDENTITY CARD'}
+                            IDENTITY DOCUMENT AUDIT RECORD
                           </h6>
                         </div>
-                        <div className="flex space-x-1 items-center">
-                          <div className="w-4 h-3 bg-blue-800 rounded-xs flex items-center justify-center p-0.5">
-                            <span className="text-[5px] text-yellow-300 font-extrabold font-mono">★</span>
-                          </div>
-                          <span className="text-[9px] font-black text-slate-600 font-mono">ID</span>
+                        <span className="text-[9px] font-bold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-full border border-amber-300">
+                          {selectedTenant.idDocumentUrl ? 'Awaiting Verification' : 'No Document Uploaded'}
+                        </span>
+                      </div>
+
+                      <div className="my-auto text-center space-y-3 py-6">
+                        <div className="h-12 w-12 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center mx-auto border border-slate-300 shadow-2xs">
+                          <User className="h-6 w-6" />
+                        </div>
+                        <div className="space-y-1">
+                          <h4 className="font-bold text-slate-900 text-sm">
+                            {selectedTenant.idDocumentUrl ? `Document: ${selectedTenant.idDocumentUrl.split('/').pop()?.replace(/^\d+-/, '') || selectedTenant.idDocumentUrl}` : 'No ID Document Uploaded'}
+                          </h4>
+                          <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                            {selectedTenant.idDocumentUrl 
+                              ? 'Official document file reference recorded. Please verify the physical ID or upload a direct image/PDF scan to the vault.'
+                              : 'This resident registered without an uploaded ID document. Operational staff must collect and upload government ID papers before move-in.'}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Card Middle Grid: Avatar & Details */}
-                      <div className="grid grid-cols-12 gap-4 flex-1 items-center pt-3">
-                        {/* Portrait Frame */}
-                        <div className="col-span-4 flex flex-col items-center justify-center">
-                          <div className="h-24 w-20 bg-slate-300 border border-slate-400 rounded-lg flex items-center justify-center overflow-hidden relative shadow-xs">
-                            {/* Dummy photo graphic */}
-                            <div className="absolute inset-0 bg-linear-to-t from-slate-800/40 via-transparent to-transparent z-10"></div>
-                            <User className="h-16 w-16 text-slate-500 mt-2" />
-                            {/* Laser secure sign */}
-                            <div className="absolute bottom-1 right-1 w-5 h-5 bg-yellow-400/20 rounded-full border border-yellow-500/40 backdrop-blur-xs flex items-center justify-center">
-                              <span className="text-[5px] text-yellow-800 font-black">★</span>
-                            </div>
-                          </div>
-                          <span className="text-[7px] text-slate-400 font-bold mt-1 tracking-widest uppercase font-mono">HOLOGRAPHIC</span>
-                        </div>
-
-                        {/* ID Particulars */}
-                        <div className="col-span-8 grid grid-cols-2 gap-x-2 gap-y-1.5 text-[8px] font-mono leading-none">
-                          <div>
-                            <span className="text-[6px] text-slate-400 block uppercase">Name / Nom</span>
-                            <span className="font-bold text-slate-900 text-[10px]">{selectedTenant.name.split(' ')[1]?.toUpperCase() || 'JENKINS'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[6px] text-slate-400 block uppercase">Given Names / Prénoms</span>
-                            <span className="font-bold text-slate-900 text-[10px]">{selectedTenant.name.split(' ')[0] || 'Sarah'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[6px] text-slate-400 block uppercase">Nationality / Nationalité</span>
-                            <span className="font-bold text-slate-800">{selectedTenant.phone.startsWith('+49') ? 'DEUTSCH / D' : selectedTenant.phone.startsWith('+46') ? 'SVENSK / S' : 'EUROPEAN'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[6px] text-slate-400 block uppercase">Document No. / No du Doc</span>
-                            <span className="font-extrabold text-brand-stone tracking-wider">DE{selectedTenant.id.replace('TEN-', 'ID')}</span>
-                          </div>
-                          <div>
-                            <span className="text-[6px] text-slate-400 block uppercase">Date of Birth / Date de Naiss</span>
-                            <span className="font-bold text-slate-800">14.05.1994</span>
-                          </div>
-                          <div>
-                            <span className="text-[6px] text-slate-400 block uppercase">Expiry Date / Date d'exp</span>
-                            <span className="font-bold text-emerald-700">12.12.2031</span>
-                          </div>
-                          <div className="col-span-2">
-                            <span className="text-[6px] text-slate-400 block uppercase">Authority / Autorité</span>
-                            <span className="font-bold text-slate-800">STADTBERLIN / VERIFICATION DEED</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Card Footer Machine Readable Zone */}
                       <div className="border-t border-slate-300 pt-1.5 flex justify-between items-end">
-                        <div className="font-mono text-[7px] text-slate-500 leading-tight tracking-widest font-black uppercase">
-                          IDD&lt;&lt;{selectedTenant.name.replace(' ', '&lt;').toUpperCase()}&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;<br />
-                          {selectedTenant.id.replace('TEN-', '9405149D26')}&lt;DEU&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;5
-                        </div>
+                        <div className="font-mono text-[7px] text-slate-500">RESIDENT ID AUDIT &bull; SEVEN ROCKS COMPLIANCE</div>
                         <div className="shrink-0 flex items-center space-x-1">
                           <span className="text-[6px] font-black text-slate-400 font-mono">SEVEN ROCKS SECURE</span>
                           <ShieldCheck className="h-3 w-3 text-brand-primary" />
                         </div>
+                      </div>
+                    </div>
+                    )
+                  ) : !selectedTenant.contractUrl && !selectedTenant.contractFileName ? (
+                    /* No Contract on File Notice */
+                    <div className="h-full w-full bg-white flex flex-col justify-between text-slate-800 font-serif leading-relaxed text-xs p-6">
+                      <div className="text-center space-y-2 border-b border-slate-200 pb-4">
+                        <h4 className="text-sm font-extrabold uppercase tracking-wide text-slate-900 font-serif">
+                          SEVEN ROCKS GMBH RESIDENTIAL AGREEMENT
+                        </h4>
+                        <p className="text-[9px] uppercase tracking-widest text-slate-500 font-sans font-bold">
+                          OFFICIAL LEASE MANAGEMENT
+                        </p>
+                      </div>
+
+                      <div className="my-auto text-center space-y-4 py-8">
+                        <div className="h-14 w-14 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto border border-amber-200 shadow-2xs">
+                          <FileText className="h-7 w-7" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <h3 className="font-bold text-slate-900 text-base font-serif">No Lease Contract on File</h3>
+                          <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+                            A tenant contract is not automatically generated upon resident signup. To issue an official lease agreement for <strong className="text-slate-900">{selectedTenant.name}</strong>, use the <strong>Document Generator</strong> or upload a signed PDF to the Document Vault.
+                          </p>
+                        </div>
+                        <div className="inline-block bg-slate-50 p-3.5 rounded-xl border border-slate-200 text-[11px] text-slate-600 font-mono text-left space-y-1 shadow-2xs">
+                          <div>Resident: <strong className="text-slate-900">{selectedTenant.name}</strong></div>
+                          <div>Stay Period: <span className="text-slate-800 font-semibold">{selectedTenant.contractStartDate || 'N/A'} &rarr; {selectedTenant.contractEndDate || 'N/A'}</span></div>
+                          <div>Monthly Rent: <span className="text-slate-800 font-semibold">€{selectedTenant.monthlyRent?.toFixed(2) || '0.00'}</span></div>
+                          <div>Deposit: <span className="text-slate-800 font-semibold">€{selectedTenant.depositAmount?.toFixed(2) || '0.00'}</span></div>
+                        </div>
+                      </div>
+
+                      <div className="border-t border-slate-200 pt-3 text-center text-[10px] text-slate-400 font-sans">
+                        SEVEN ROCKS GMBH &bull; COMPLIANCE &bull; OFFICIAL CONTRACT MANAGEMENT
                       </div>
                     </div>
                   ) : (
@@ -2716,10 +3511,10 @@ export default function TenantsView({
                       {/* Legal Contract Header */}
                       <div className="text-center space-y-2 border-b border-slate-200 pb-4">
                         <h4 className="text-sm font-extrabold uppercase tracking-wide text-slate-900 font-serif">
-                          CO-LIVING RESIDENTIAL AGREEMENT
+                          SEVEN ROCKS GMBH RESIDENTIAL AGREEMENT
                         </h4>
                         <p className="text-[9px] uppercase tracking-widest text-slate-500 font-sans font-bold">
-                          SEVEN ROCKS CO-LIVING OPERATING GMBH & CO. KG
+                          SEVEN ROCKS GMBH OPERATING & MANAGEMENT
                         </p>
                       </div>
 
@@ -2728,7 +3523,7 @@ export default function TenantsView({
                         <div>
                           <p className="font-bold text-slate-800 uppercase font-sans text-[10px]">SECTION 1: CONTRACTING PARTIES</p>
                           <p className="mt-1">
-                            This rental agreement is formed by and between <strong>Seven Rocks Operations</strong> ("Landlord") and the registered co-living occupant:
+                            This rental agreement is formed by and between <strong>Seven Rocks Operations</strong> ("Landlord") and the registered Seven Rocks GmbH occupant:
                           </p>
                           <p className="mt-1 pl-4 font-sans text-[9px] border-l border-brand-primary text-slate-800">
                             <strong>Resident Name:</strong> {selectedTenant.name}<br />
@@ -2744,7 +3539,7 @@ export default function TenantsView({
                           </p>
                           <p className="mt-1 pl-4 font-sans text-[9px] border-l border-brand-primary text-slate-800">
                             <strong>Unit Identifier:</strong> {selectedTenant.roomNumber}<br />
-                            <strong>Co-living Building Complex:</strong> {selectedTenant.building}<br />
+                            <strong>Seven Rocks GmbH Building Complex:</strong> {selectedTenant.building}<br />
                             <strong>Lease Commencing:</strong> {selectedTenant.contractStartDate}<br />
                             <strong>Lease Terminus:</strong> {selectedTenant.contractEndDate} ({selectedTenant.contractLengthMonths} Months duration)
                           </p>
@@ -2753,7 +3548,7 @@ export default function TenantsView({
                         <div>
                           <p className="font-bold text-slate-800 uppercase font-sans text-[10px]">SECTION 3: FINANCIAL AGREEMENT</p>
                           <p className="mt-1">
-                            The resident agrees to pay base rental rate, additional co-living utility pack subscriptions, and secure institutional deposit as outlined:
+                            The resident agrees to pay base rental rate, additional Seven Rocks GmbH utility pack subscriptions, and secure institutional deposit as outlined:
                           </p>
                           <table className="mt-1 w-full text-left font-sans text-[9px] border border-slate-200 rounded-lg">
                             <thead>
@@ -2889,12 +3684,12 @@ export default function TenantsView({
                     <div className="flex justify-between py-1.5 items-center">
                       <span className="text-brand-stone">Audit Status</span>
                       {activePreviewDoc.docType === 'id' ? (
-                        selectedTenant.idDocumentVerified === true ? (
-                          <span className="text-[9px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200 font-extrabold whitespace-nowrap shrink-0">Verified ✅</span>
+                        selectedTenant.idVerificationStatus === 'reviewed' || selectedTenant.idDocumentVerified === true || selectedTenant.isPiiWiped || selectedTenant.idDocumentUrl === PII_WIPED_LABEL ? (
+                          <span className="text-[9px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200 font-extrabold whitespace-nowrap shrink-0">Reviewed ✅</span>
                         ) : selectedTenant.idDocumentVerified === false ? (
                           <span className="text-[9px] bg-rose-50 text-rose-700 px-2.5 py-1 rounded-full border border-rose-200 font-extrabold whitespace-nowrap shrink-0">Flagged ❌</span>
                         ) : (
-                          <span className="text-[9px] bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full border border-amber-200 font-extrabold whitespace-nowrap shrink-0">Awaiting Verification</span>
+                          <span className="text-[9px] bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full border border-amber-200 font-extrabold whitespace-nowrap shrink-0">Awaiting Review</span>
                         )
                       ) : activePreviewDoc.docType === 'contract' ? (
                         selectedTenant.contractVerified === true ? (
@@ -2927,18 +3722,28 @@ export default function TenantsView({
 
                           const updated: Tenant = {
                             ...selectedTenant,
-                            ...(activePreviewDoc.docType === 'id' ? { idDocumentVerified: true } : {}),
+                            ...(activePreviewDoc.docType === 'id' ? { 
+                              idDocumentVerified: true,
+                              idVerificationStatus: 'reviewed',
+                              piiReviewed: true,
+                              piiReviewedAt: new Date().toISOString(),
+                              piiWipedAt: new Date().toISOString(),
+                              isPiiWiped: true,
+                              idDocumentUrl: PII_WIPED_LABEL
+                            } : {}),
                             ...(activePreviewDoc.docType === 'contract' ? { contractVerified: true } : {}),
                             status: willBeFullyVerified && selectedTenant.status === 'Pending' ? 'Checked-In' : selectedTenant.status
                           };
                           onUpdateTenant(updated);
                           onAddActivity(
                             'tenant',
-                            'Document Verified',
-                            `Admin approved and verified ${activePreviewDoc.docType === 'id' ? 'Compliance ID Document' : activePreviewDoc.docType === 'contract' ? 'Lease Contract' : 'Compliance Document'} (${activePreviewDoc.fileName}) for resident ${selectedTenant.name}.${willBeFullyVerified ? ' All onboarding documents verified: Resident status shifted to Checked-In.' : ''}`
+                            activePreviewDoc.docType === 'id' ? 'PII Reviewed & Purged' : 'Document Verified',
+                            `Admin reviewed and verified ${activePreviewDoc.docType === 'id' ? 'Government ID / Passport PII' : activePreviewDoc.docType === 'contract' ? 'Lease Contract' : 'Compliance Document'} (${activePreviewDoc.fileName}) for resident ${selectedTenant.name}. Status updated to Reviewed.${activePreviewDoc.docType === 'id' ? ' Sensitive copy wiped within 48h policy.' : ''}${willBeFullyVerified ? ' All onboarding documents verified: Resident status shifted to Checked-In.' : ''}`
                           );
                           setActivePreviewDoc(null);
-                          if (willBeFullyVerified) {
+                          if (activePreviewDoc.docType === 'id') {
+                            showToast(`Government ID / Passport reviewed! PII data wiped and status updated to Reviewed.`);
+                          } else if (willBeFullyVerified) {
                             showToast(`All onboarding compliance documents verified! Resident ${selectedTenant.name} has been updated to Checked-In.`);
                           } else {
                             showToast(`Document has been marked as Approved & Verified!`);
@@ -2947,7 +3752,7 @@ export default function TenantsView({
                         className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center space-x-1.5 cursor-pointer"
                       >
                         <Check className="h-4 w-4" />
-                        <span>Approve & Verify Document</span>
+                        <span>{activePreviewDoc.docType === 'id' ? 'Review & Wipe PII (Status: Reviewed)' : 'Approve & Verify Document'}</span>
                       </button>
 
                       <button
@@ -3032,6 +3837,114 @@ export default function TenantsView({
       );
     })()}
 
+      {/* Post-Upload Check-Out Confirmation Modal */}
+      {showCheckOutConfirmationModal && pendingCheckOutTenant && (
+        <div className="fixed inset-0 bg-slate-950/70 z-50 flex items-center justify-center p-4 backdrop-blur-xs animate-fade-in">
+          <div className="bg-white rounded-2xl border border-brand-border max-w-lg w-full p-6 space-y-5 shadow-2xl animate-scale-up">
+            {/* Modal Header */}
+            <div className="flex justify-between items-start border-b border-brand-surface pb-3">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl shadow-2xs">
+                  <LogOut className="h-5 w-5 text-amber-700" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-brand-dark text-base font-serif">Confirm Resident Check-Out</h3>
+                  <p className="text-xs text-brand-stone">Departure inspection photos uploaded</p>
+                </div>
+              </div>
+              <button 
+                type="button"
+                onClick={handleCancelCheckOutModal}
+                className="text-brand-stone hover:text-brand-dark cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Resident Card Banner */}
+            <div className="p-3.5 bg-brand-surface/70 rounded-xl border border-brand-border flex items-center justify-between">
+              <div>
+                <span className="font-bold text-sm text-brand-dark block">{pendingCheckOutTenant.name}</span>
+                <span className="text-[11px] text-brand-stone">
+                  Unit {pendingCheckOutTenant.roomNumber} &bull; {pendingCheckOutTenant.building || 'Seven Rocks'}
+                </span>
+              </div>
+              <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold rounded-full">
+                Current: {pendingCheckOutTenant.status}
+              </span>
+            </div>
+
+            {/* Thumbnails/Preview of Uploaded Check-Out Photos */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-brand-stone uppercase tracking-wider">
+                <span>Uploaded Check-Out Photos ({recentCheckOutPhotos.length})</span>
+                <span className="text-[10px] text-brand-secondary font-medium font-sans normal-case">Click photo to zoom</span>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-44 overflow-y-auto p-1 bg-brand-surface/30 rounded-xl border border-brand-border/60">
+                {recentCheckOutPhotos.map((imgUrl, i) => (
+                  <div
+                    key={`modal-co-img-${i}`}
+                    className="relative group h-20 rounded-lg overflow-hidden border border-brand-border bg-white cursor-pointer shadow-xs"
+                    onClick={() => setSelectedInspectionPhoto(imgUrl)}
+                  >
+                    <img
+                      src={imgUrl}
+                      alt={`Check-out photo ${i + 1}`}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                      <Eye className="h-4 w-4" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Clear Confirmation Prompt */}
+            <div className="p-3.5 bg-amber-50/90 border border-amber-200/90 rounded-xl space-y-1.5 text-xs text-amber-950">
+              <div className="flex items-center space-x-1.5 font-bold text-amber-900">
+                <AlertCircle className="h-4 w-4 text-amber-700 shrink-0" />
+                <span>Check-out inspection images uploaded. Has {pendingCheckOutTenant.name} checked out?</span>
+              </div>
+              <p className="text-[11px] text-amber-900 leading-relaxed">
+                Confirming check-out will update status to <strong>Checked-Out</strong>, move the resident to the <strong>Checked-Out</strong> directory, approve departure clearance, and start the 30/90-day privacy retention schedule.
+              </p>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex space-x-3 pt-2">
+              <button
+                type="button"
+                onClick={handleCancelCheckOutModal}
+                disabled={isConfirmingCheckOut}
+                className="flex-1 py-2.5 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-secondary rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                Keep as Checked-In / Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCheckOutFromModal}
+                disabled={isConfirmingCheckOut}
+                className="flex-1 py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-brand flex items-center justify-center space-x-1.5"
+              >
+                {isConfirmingCheckOut ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Processing...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Confirm Check-Out</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Handover Inspection Photo Lightbox Modal */}
       {selectedInspectionPhoto && (
         <div className="fixed inset-0 bg-slate-950/90 flex items-center justify-center p-4 z-[100] backdrop-blur-md animate-fade-in">
@@ -3059,6 +3972,15 @@ export default function TenantsView({
           </div>
         </div>
       )}
+
+      {/* Seven Rocks CSV Export Center */}
+      <CsvExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        initialDataset="tenants"
+        tenants={tenants}
+        onAddActivity={onAddActivity}
+      />
     </div>
   </div>
 );

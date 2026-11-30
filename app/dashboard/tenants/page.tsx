@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import TenantsView from '../../../components/TenantsView';
 import { useDashboardContext } from '../../../DashboardContext';
 import { UserPlus, X, Loader2, CheckCircle2, AlertCircle, Mail } from 'lucide-react';
+import { TableSkeleton, Skeleton } from '../../../components/Skeleton';
 
 type WizardStep = 'form' | 'submitting' | 'success' | 'error';
 
@@ -20,8 +21,8 @@ export default function TenantsPage() {
   const [wizEmail, setWizEmail] = useState('');
   const [wizPhone, setWizPhone] = useState('');
   const [wizRoom, setWizRoom] = useState('');
-  const [wizPropertyType, setWizPropertyType] = useState('Co-Living');
-  const [wizPropertyLocation, setWizPropertyLocation] = useState('');
+  const [wizPropertyType, setWizPropertyType] = useState('Standard Studio 33m2');
+  const [wizPropertyLocation, setWizPropertyLocation] = useState('Seven Rocks');
   const [wizRent, setWizRent] = useState(1300);
   const [wizCheckIn, setWizCheckIn] = useState(() => new Date().toISOString().split('T')[0]);
   const [wizCheckOut, setWizCheckOut] = useState(() => {
@@ -36,8 +37,8 @@ export default function TenantsPage() {
     setWizEmail('');
     setWizPhone('');
     setWizRoom('');
-    setWizPropertyType('Co-Living');
-    setWizPropertyLocation('');
+    setWizPropertyType('Standard Studio 33m2');
+    setWizPropertyLocation('Seven Rocks');
     setWizRent(1300);
     const today = new Date().toISOString().split('T')[0];
     setWizCheckIn(today);
@@ -86,7 +87,7 @@ export default function TenantsPage() {
         phone: wizPhone.trim(),
         roomNumber: wizRoom.trim(),
         propertyType: wizPropertyType,
-        propertyLocation: wizPropertyLocation.trim() || 'Berlin Mitte Central',
+        propertyLocation: 'Seven Rocks',
         leaseStart: wizCheckIn,
         leaseEnd: wizCheckOut,
         contractLengthMonths: calculatedLength,
@@ -166,12 +167,25 @@ export default function TenantsPage() {
 
   return (
     <>
-      <TenantsView
-        {...ctx}
-        onUpdateTenant={ctx.onUpdateTenant}
-        onDeleteTenant={ctx.onDeleteTenant}
-        onOpenQuickAddTenant={() => { resetWizard(); setShowAddTenantWizard(true); }}
-      />
+      {ctx?.isLoading ? (
+        <div className="space-y-6">
+          <div className="flex justify-between items-center bg-white p-6 rounded-2xl border border-brand-border shadow-xs">
+            <div className="space-y-1.5">
+              <Skeleton className="h-6 w-36 rounded" />
+              <Skeleton className="h-3.5 w-64 rounded" />
+            </div>
+            <Skeleton className="h-9 w-32 rounded-xl" />
+          </div>
+          <TableSkeleton rows={7} cols={6} />
+        </div>
+      ) : (
+        <TenantsView
+          {...ctx}
+          onUpdateTenant={ctx.onUpdateTenant}
+          onDeleteTenant={ctx.onDeleteTenant}
+          onOpenQuickAddTenant={() => { resetWizard(); setShowAddTenantWizard(true); }}
+        />
+      )}
 
       {showAddTenantWizard && (
         <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center p-4 z-50 backdrop-blur-sm animate-fade-in">
@@ -333,7 +347,7 @@ export default function TenantsPage() {
                       value={wizPropertyType} onChange={e => setWizPropertyType(e.target.value)}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-semibold text-slate-700 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-300"
                     >
-                      {['Co-Living', 'Apartment', 'Penthouse', 'Suite', 'Studio', 'Room', 'Other'].map(o => (
+                      {['Small Studio 29m2', 'Standard Studio 33m2', 'Large Studio 38m2', '1BR Suite 44m2', '2BR Family Suite 64m2'].map(o => (
                         <option key={o} value={o}>{o}</option>
                       ))}
                     </select>
@@ -341,9 +355,11 @@ export default function TenantsPage() {
                   <div className="space-y-1">
                     <label className="block font-bold text-slate-600">Building / Location</label>
                     <input
-                      type="text" placeholder="e.g. Berlin Mitte Central"
-                      value={wizPropertyLocation} onChange={e => setWizPropertyLocation(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                      type="text"
+                      value="Seven Rocks"
+                      readOnly
+                      disabled
+                      className="w-full bg-slate-100 border border-slate-200 rounded-lg p-2.5 font-medium text-slate-500 cursor-not-allowed focus:outline-none"
                     />
                   </div>
                 </div>

@@ -15,13 +15,19 @@ export async function GET() {
       return NextResponse.json({ authenticated: false, user: null }, { status: 401 });
     }
 
-    // For admin/super_admin, fetch fresh department from DB
+    // For staff users, fetch fresh department and role from DB
     let department = session.department || [];
-    if (session.role === 'admin' || session.role === 'super_admin') {
+    let role = session.role;
+    if (session.role !== 'tenant') {
       try {
-        const rows = await db.select({ department: users.department }).from(users).where(eq(users.id, session.id)).limit(1);
-        if (rows.length > 0 && Array.isArray(rows[0].department)) {
-          department = rows[0].department as string[];
+        const rows = await db.select({ department: users.department, role: users.role }).from(users).where(eq(users.id, session.id)).limit(1);
+        if (rows.length > 0) {
+          if (Array.isArray(rows[0].department)) {
+            department = rows[0].department as string[];
+          }
+          if (rows[0].role) {
+            role = rows[0].role as any;
+          }
         }
       } catch {}
     }
@@ -30,6 +36,7 @@ export async function GET() {
       authenticated: true,
       user: {
         ...session,
+        role,
         department,
       },
     });

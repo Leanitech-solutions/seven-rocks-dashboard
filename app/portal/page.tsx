@@ -2,6 +2,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import ResidentPortal from '../../components/ResidentPortal';
+import { ResidentPortalSkeleton } from '../../components/Skeleton';
 import { Tenant, AddOnRequest, HousekeepingRequest, SupportTicket, Invoice, Notification, ContractExtensionRequest, AddOnService } from '../../types';
 
 export default function PortalPage() {
@@ -208,11 +209,7 @@ export default function PortalPage() {
   };
 
   if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600"></div>
-      </div>
-    );
+    return <ResidentPortalSkeleton />;
   }
 
   if (!tenant) return null;

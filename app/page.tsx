@@ -3,6 +3,7 @@ import React, { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import LoginView from '../components/LoginView';
 import { useDashboardContext } from '../DashboardContext';
+import { OnboardingCardSkeleton } from '../components/Skeleton';
 
 function RootPageContent() {
   const router = useRouter();
@@ -45,7 +46,7 @@ function RootPageContent() {
 
 export default function RootPage() {
   return (
-    <Suspense fallback={<div className="h-screen w-screen flex items-center justify-center bg-brand-bg text-brand-dark">Loading...</div>}>
+    <Suspense fallback={<div className="min-h-screen w-full flex items-center justify-center bg-brand-bg p-4"><OnboardingCardSkeleton /></div>}>
       <RootPageContent />
     </Suspense>
   );

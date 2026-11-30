@@ -19,6 +19,7 @@ export async function GET() {
         priceDetails: addOnServices.description,
         status: addOnRequests.status,
         paymentStatus: addOnRequests.paymentStatus,
+        recurring: addOnRequests.recurring,
       })
       .from(addOnRequests)
       .leftJoin(tenants, eq(addOnRequests.tenantId, tenants.id))
@@ -40,6 +41,7 @@ export async function POST(req: Request) {
       serviceId: body.serviceId,
       status: 'Pending',
       paymentStatus: 'Unpaid',
+      recurring: body.recurring || null,
     }).returning();
     
     // Fetch the joined data to return to the client
@@ -57,6 +59,7 @@ export async function POST(req: Request) {
         priceDetails: addOnServices.description,
         status: addOnRequests.status,
         paymentStatus: addOnRequests.paymentStatus,
+        recurring: addOnRequests.recurring,
       })
       .from(addOnRequests)
       .leftJoin(tenants, eq(addOnRequests.tenantId, tenants.id))

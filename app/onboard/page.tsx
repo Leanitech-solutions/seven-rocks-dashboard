@@ -4,6 +4,7 @@ import React, { useState, useEffect, FormEvent, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { KeyRound, CheckCircle2, AlertCircle, Eye, EyeOff, Loader2, Lock, Building, ArrowRight, ShieldCheck, Mail } from 'lucide-react';
 import { SevenRocksLogo } from '../../components/SevenRocksLogo';
+import { Skeleton } from '../../components/Skeleton';
 
 function OnboardingContent() {
   const searchParams = useSearchParams();
@@ -141,9 +142,23 @@ function OnboardingContent() {
         
         {/* Loading State */}
         {verifying && (
-          <div className="py-12 flex flex-col items-center text-center space-y-4">
-            <Loader2 className="h-10 w-10 text-brand-primary animate-spin" />
-            <p className="text-sm text-brand-secondary font-medium">Verifying your onboarding link...</p>
+          <div className="space-y-5 animate-fade-in py-2">
+            <div className="flex flex-col items-center space-y-2 pb-2">
+              <Skeleton className="h-10 w-10 rounded-xl" />
+              <Skeleton className="h-4 w-44 rounded" />
+              <Skeleton className="h-3 w-60 rounded" />
+            </div>
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Skeleton className="h-3 w-28 rounded" />
+                <Skeleton className="h-10 w-full rounded-xl" />
+              </div>
+              <div className="space-y-1.5">
+                <Skeleton className="h-3 w-32 rounded" />
+                <Skeleton className="h-10 w-full rounded-xl" />
+              </div>
+            </div>
+            <Skeleton className="h-11 w-full rounded-xl" />
           </div>
         )}
 
@@ -226,7 +241,7 @@ function OnboardingContent() {
                 {tenant.roomNumber && (
                   <div className="text-[10px] text-brand-primary font-medium flex items-center gap-1 mt-0.5">
                     <Building className="h-3 w-3 text-brand-stone" />
-                    <span>Room {tenant.roomNumber} ({tenant.propertyLocation || 'Main Residence'})</span>
+                    <span>Room {tenant.roomNumber} ({tenant.propertyLocation || 'Seven Rocks'})</span>
                   </div>
                 )}
               </div>
@@ -350,7 +365,7 @@ function OnboardingContent() {
 
       {/* Footer */}
       <p className="mt-8 text-[11px] text-brand-secondary z-10 text-center font-medium">
-        Seven Rocks Co-Living Property Portal &bull; Secure Onboarding System
+        Seven Rocks GmbH Property Portal &bull; Secure Onboarding System
       </p>
     </div>
   );

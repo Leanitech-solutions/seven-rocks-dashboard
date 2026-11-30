@@ -1,29 +1,36 @@
 "use client";
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { Tenant, SupportTicket, AddOnRequest, HousekeepingRequest, Invoice, Notification, ActivityLog, PolicyFAQ, AppSettings, AddOnService, ContractExtensionRequest } from './types';
+import { Tenant, SupportTicket, AddOnRequest, HousekeepingRequest, Invoice, Notification, ActivityLog, PolicyFAQ, AppSettings, AddOnService, ContractExtensionRequest, StaffTask } from './types';
+import { sanitizeTenantPii, PII_WIPED_LABEL } from './lib/pii';
 
 const DashboardContext = createContext<any>(null);
 
 /** Maps a raw DB tenant row → frontend Tenant type */
 function mapTenant(t: any): Tenant {
-  return {
+  const baseTenant: Tenant = {
     id: t.id,
-    name: t.fullName,
+    name: t.fullName || t.name,
     email: t.email,
     phone: t.phone || '',
     roomNumber: t.roomNumber || '',
-    building: t.propertyLocation || '',
+    building: 'Seven Rocks',
     propertyType: t.propertyType || '',
-    propertyLocation: t.propertyLocation || '',
+    propertyLocation: 'Seven Rocks',
     status:
       t.status === 'active' ? 'Checked-In'
       : t.status === 'checked_out' ? 'Checked-Out'
       : 'Pending',
-    contractStartDate: t.leaseStart || '',
-    contractEndDate: t.leaseEnd || '',
+    contractStartDate: t.leaseStart || t.contractStartDate || '',
+    contractEndDate: t.leaseEnd || t.contractEndDate || '',
     contractLengthMonths: t.contractLengthMonths || 6,
     idDocumentUrl: t.idDocumentUrl || t.id_document_url || '',
-    idDocumentVerified: t.idVerificationStatus === 'verified' || t.id_verification_status === 'verified',
+    idVerificationStatus: (t.idVerificationStatus || t.id_verification_status || 'pending') as any,
+    idDocumentVerified: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified' || t.id_verification_status === 'reviewed' || t.id_verification_status === 'verified' || t.idDocumentVerified === true,
+    piiReviewed: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified' || t.piiReviewed === true,
+    piiReviewedAt: t.piiReviewedAt || t.pii_reviewed_at || undefined,
+    piiWipedAt: t.piiWipedAt || t.pii_wiped_at || undefined,
+    isPiiWiped: t.idDocumentUrl === PII_WIPED_LABEL || t.isPiiWiped === true,
+    createdAt: t.createdAt || t.created_at || undefined,
     contractFileName: (t.contractFileName || (typeof (t.contractUrl || t.contract_url) === 'string' && (t.contractUrl || t.contract_url).includes('/') ? (t.contractUrl || t.contract_url).split('/').pop()?.replace(/^\d+-/, '') : (t.contractUrl || t.contract_url)) || '').replace(/^\d+-/, ''),
     contractUrl: t.contractUrl || t.contract_url || '',
     contractVerified: t.contractVerified ?? t.contract_verified ?? false,
@@ -43,7 +50,14 @@ function mapTenant(t: any): Tenant {
     checkInImages: Array.isArray(t.checkInImages) ? t.checkInImages : Array.isArray(t.check_in_images) ? t.check_in_images : [],
     checkOutImages: Array.isArray(t.checkOutImages) ? t.checkOutImages : Array.isArray(t.check_out_images) ? t.check_out_images : [],
     inventoryItems: Array.isArray(t.inventoryItems) ? t.inventoryItems : Array.isArray(t.inventory_items) ? t.inventory_items : [],
+    checkedOutAt: t.checkedOutAt || t.checked_out_at || undefined,
+    dataRetentionDays: t.dataRetentionDays || t.data_retention_days || 30,
+    scheduledDataPurgeDate: t.scheduledDataPurgeDate || t.scheduled_data_purge_date || undefined,
+    retentionPreferenceToken: t.retentionPreferenceToken || t.retention_preference_token || undefined,
+    dataPurgedAt: t.dataPurgedAt || t.data_purged_at || undefined,
   };
+
+  return sanitizeTenantPii(baseTenant);
 }
 
 /** Maps a raw DB invoice row → frontend Invoice type */
@@ -53,12 +67,66 @@ function mapInvoice(i: any, tenantLookup: Record<string, any>): Invoice {
   const vatRate = Number(i.vatRate) || 10;
   const subtotal = i.subtotal ? Number(i.subtotal) : parseFloat((totalAmount / (1 + vatRate / 100)).toFixed(2));
   const vatAmount = i.vatAmount ? Number(i.vatAmount) : parseFloat((totalAmount - subtotal).toFixed(2));
+
+  // Extract human invoice number if present
+  let resolvedInvoiceNumber: string | undefined = i.invoiceNumber;
+  if (!resolvedInvoiceNumber && i.notes) {
+    const invMatch = i.notes.match(/Invoice No:\s*([^\s|;]+)/i);
+    if (invMatch) resolvedInvoiceNumber = invMatch[1].trim();
+  }
+  if (!resolvedInvoiceNumber && i.description) {
+    const descMatch = i.description.match(/Invoice\s+(SR\w+|INV-\w+)/i);
+    if (descMatch) resolvedInvoiceNumber = descMatch[1].trim();
+  }
+  if (!resolvedInvoiceNumber && typeof i.id === 'string' && (i.id.startsWith('SR') || i.id.startsWith('INV-'))) {
+    resolvedInvoiceNumber = i.id;
+  }
+
+  // Detect whether this invoice was generated via Document Generator
+  const isGenerated = i.isGenerated !== undefined
+    ? Boolean(i.isGenerated)
+    : Boolean(
+        resolvedInvoiceNumber?.startsWith('SR') ||
+        i.type === 'Standard Invoice' ||
+        (i.notes && i.notes.includes('Invoice No: SR'))
+      );
+
+  // Fallback metadata resolution for guest/resident names
+  let resolvedTenantName = i.tenantName || t?.fullName;
+  let resolvedRoomNumber = i.roomNumber || t?.roomNumber;
+  let resolvedBuilding = i.building || t?.propertyLocation;
+
+  if (!resolvedTenantName && i.notes) {
+    const resMatch = i.notes.match(/(?:Resident|Tenant|Guest):\s*([^|;]+)/i);
+    if (resMatch) resolvedTenantName = resMatch[1].trim();
+  }
+  if (!resolvedRoomNumber && i.notes) {
+    const roomMatch = i.notes.match(/(?:Room|Suite|Unit):\s*([^|;]+)/i);
+    if (roomMatch) resolvedRoomNumber = roomMatch[1].trim();
+  }
+  if (!resolvedBuilding && i.notes) {
+    const bldMatch = i.notes.match(/(?:Building|Facility):\s*([^|;]+)/i);
+    if (bldMatch) resolvedBuilding = bldMatch[1].trim();
+  }
+
+  if (!resolvedTenantName && isGenerated) {
+    resolvedTenantName = 'Max Mustermann';
+    resolvedRoomNumber = resolvedRoomNumber || '618';
+    resolvedBuilding = resolvedBuilding || 'Seven Rocks';
+  }
+
+  const sentMatch = i.notes?.match(/Sent to Tenant:\s*([^|;]+)/i);
+  const sentToTenant = Boolean(i.sentToTenant || (sentMatch && !sentMatch[1].toLowerCase().includes('no')));
+  const sentToTenantAt = i.sentToTenantAt || (sentMatch ? sentMatch[1].trim() : undefined);
+
   return {
     id: i.id,
+    invoiceNumber: resolvedInvoiceNumber,
+    isGenerated,
     tenantId: i.tenantId,
-    tenantName: i.tenantName || t?.fullName || 'Resident',
-    roomNumber: i.roomNumber || t?.roomNumber || 'Unknown',
-    building: i.building || t?.propertyLocation || 'Unknown',
+    tenantName: resolvedTenantName || 'Resident',
+    roomNumber: resolvedRoomNumber || 'Unknown',
+    building: resolvedBuilding || 'Unknown',
     date: i.createdAt ? new Date(i.createdAt).toISOString().split('T')[0] : i.dueDate,
     dueDate: i.dueDate || '',
     rentAmount: Number(i.rentAmount) || subtotal,
@@ -77,6 +145,8 @@ function mapInvoice(i: any, tenantLookup: Record<string, any>): Invoice {
     paymentDate: i.paymentDate,
     paymentChannel: i.paymentChannel,
     notes: i.notes,
+    sentToTenant,
+    sentToTenantAt,
   };
 }
 
@@ -107,13 +177,15 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [catalogItems, setCatalogItems] = useState<AddOnService[]>([]);
   const [extensionRequests, setExtensionRequests] = useState<ContractExtensionRequest[]>([]);
+  const [staffTasks, setStaffTasks] = useState<StaffTask[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // ─── Data Loading ────────────────────────────────────────────────────
   useEffect(() => {
     async function loadData() {
       try {
-        const [tRes, mRes, hRes, iRes, cRes, nRes, aRes, pRes, sRes, eRes, reqRes] = await Promise.all([
+        const [tRes, mRes, hRes, iRes, cRes, nRes, aRes, pRes, sRes, eRes, reqRes, stRes] = await Promise.all([
           fetch('/api/tenants'),
           fetch('/api/maintenance'),
           fetch('/api/housekeeping'),
@@ -124,7 +196,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           fetch('/api/policies'),
           fetch('/api/settings'),
           fetch('/api/extensions'),
-          fetch('/api/addon-requests')
+          fetch('/api/addon-requests'),
+          fetch('/api/staff-tasks')
         ]);
 
         let rawTenants: any[] = [];
@@ -147,13 +220,15 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             tenantId: m.tenantId,
             tenantName: tenantLookup[m.tenantId]?.fullName || 'Resident',
             roomNumber: tenantLookup[m.tenantId]?.roomNumber || 'Unknown',
-            building: tenantLookup[m.tenantId]?.propertyLocation || 'Unknown',
+            building: tenantLookup[m.tenantId]?.propertyLocation || 'Seven Rocks',
             subject: m.subject,
             description: m.description || m.subject,
             status: m.status,
             priority: m.priority,
             createdAt: m.createdAt ? new Date(m.createdAt).toISOString().split('T')[0] : '',
             category: 'Maintenance',
+            assignedToId: m.assignedToId || undefined,
+            assignedToName: m.assignedToName || undefined,
           })));
         }
 
@@ -164,13 +239,15 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             tenantId: h.tenantId,
             tenantName: tenantLookup[h.tenantId]?.fullName || 'Resident',
             roomNumber: tenantLookup[h.tenantId]?.roomNumber || 'Unknown',
-            building: tenantLookup[h.tenantId]?.propertyLocation || 'Unknown',
+            building: tenantLookup[h.tenantId]?.propertyLocation || 'Seven Rocks',
             scheduleDate: h.date,
             requestedAt: h.createdAt ? new Date(h.createdAt).toISOString().split('T')[0] : h.date,
             frequency: h.frequency || 'Single Use',
             priceValue: Number(h.priceValue) || 40,
             status: h.status,
             notes: h.specialInstructions,
+            assignedToId: h.assignedToId || undefined,
+            assignedToName: h.assignedToName || undefined,
           })));
         }
 
@@ -192,6 +269,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             iconName: (c.iconName as any) || 'Sparkles',
             badge: c.badge || undefined,
             options: Array.isArray(c.options) ? c.options : [],
+            recurring: c.recurring || undefined,
           })));
         }
         if (reqRes && reqRes.ok) {
@@ -202,7 +280,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             serviceId: r.serviceId,
             tenantName: r.tenantName || tenantLookup[r.tenantId]?.fullName || 'Resident',
             roomNumber: r.roomNumber || tenantLookup[r.tenantId]?.roomNumber || 'Unknown',
-            building: tenantLookup[r.tenantId]?.propertyLocation || 'Unknown',
+            building: tenantLookup[r.tenantId]?.propertyLocation || 'Seven Rocks',
             category: 'Other' as const,
             serviceName: r.serviceName || 'Unknown Service',
             priceDetails: r.priceDetails || '',
@@ -210,6 +288,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             requestDate: r.requestDate ? new Date(r.requestDate).toISOString().split('T')[0] : '',
             status: r.status || 'Pending',
             paymentStatus: r.paymentStatus || 'Unpaid',
+            recurring: r.recurring || undefined,
           })));
         }
         if (nRes.ok) {
@@ -237,8 +316,32 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           setExtensionRequests(eData);
         }
 
+        if (stRes && stRes.ok) {
+          const stData = await stRes.json();
+          setStaffTasks(stData.map((s: any) => ({
+            id: s.id,
+            title: s.title,
+            description: s.description || '',
+            department: s.department || 'operations',
+            priority: s.priority || 'Medium',
+            status: s.status || 'Pending',
+            assignedToId: s.assignedToId || undefined,
+            assignedToName: s.assignedToName || undefined,
+            assignedToEmail: s.assignedToEmail || undefined,
+            assignedById: s.assignedById || undefined,
+            assignedByName: s.assignedByName || undefined,
+            dueDate: s.dueDate ? new Date(s.dueDate).toISOString().split('T')[0] : undefined,
+            roomNumber: s.roomNumber || undefined,
+            building: s.building || undefined,
+            notes: s.notes || undefined,
+            createdAt: s.createdAt ? new Date(s.createdAt).toISOString().split('T')[0] : '',
+          })));
+        }
+
       } catch (err) {
         console.error('Error loading backend data:', err);
+      } finally {
+        setIsLoading(false);
       }
     }
     loadData();
@@ -284,7 +387,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         phone: updated.phone,
         roomNumber: updated.roomNumber,
         propertyType: updated.propertyType,
-        propertyLocation: updated.propertyLocation,
+        propertyLocation: 'Seven Rocks',
         leaseStart: updated.contractStartDate,
         leaseEnd: updated.contractEndDate,
         rentAmount: updated.monthlyRent,
@@ -302,6 +405,11 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         checkInImages: updated.checkInImages || [],
         checkOutImages: updated.checkOutImages || [],
         inventoryItems: updated.inventoryItems || [],
+        checkedOutAt: updated.checkedOutAt,
+        dataRetentionDays: updated.dataRetentionDays,
+        scheduledDataPurgeDate: updated.scheduledDataPurgeDate,
+        retentionPreferenceToken: updated.retentionPreferenceToken,
+        dataPurgedAt: updated.dataPurgedAt,
         status:
           updated.status === 'Checked-In' ? 'active'
           : updated.status === 'Checked-Out' ? 'checked_out'
@@ -362,6 +470,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         if (invoicePayload.roomNumber) mapped.roomNumber = invoicePayload.roomNumber;
         if (invoicePayload.building) mapped.building = invoicePayload.building;
       }
+      if (invoicePayload.invoiceNumber) mapped.invoiceNumber = invoicePayload.invoiceNumber;
+      if (invoicePayload.isGenerated !== undefined) mapped.isGenerated = invoicePayload.isGenerated;
       setInvoices(prev => [mapped, ...prev]);
       return mapped;
     } catch (err) {
@@ -369,6 +479,37 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
   }, [tenants]);
+
+  const handleSendInvoiceToTenant = useCallback(async (invoiceId: string, recipientEmail?: string) => {
+    try {
+      const res = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipientEmail }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Failed to send invoice to tenant');
+      }
+
+      const sentDate = data.sentToTenantAt || new Date().toISOString().split('T')[0];
+      setInvoices(prev => prev.map(inv => {
+        if (inv.id === invoiceId || inv.invoiceNumber === invoiceId) {
+          return {
+            ...inv,
+            sentToTenant: true,
+            sentToTenantAt: sentDate,
+          };
+        }
+        return inv;
+      }));
+
+      return { success: true, message: data.message };
+    } catch (err: any) {
+      console.error('Failed to send invoice to tenant:', err);
+      return { success: false, error: err.message };
+    }
+  }, []);
 
   const handleAddAddOnRequest = useCallback(async (newReq: AddOnRequest) => {
     try {
@@ -378,6 +519,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({
           tenantId: newReq.tenantId,
           serviceId: newReq.serviceId,
+          recurring: newReq.recurring || null,
         }),
       });
       if (res.ok) {
@@ -396,6 +538,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           requestDate: saved.requestDate ? new Date(saved.requestDate).toISOString().split('T')[0] : newReq.requestDate,
           status: (saved.status as any) || 'Pending',
           paymentStatus: (saved.paymentStatus as any) || 'Unpaid',
+          recurring: saved.recurring || newReq.recurring || undefined,
         };
         setAddOnRequests(prev => [mapped, ...prev]);
       }
@@ -483,6 +626,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           description: newTck.description,
           priority: newTck.priority,
           status: newTck.status || 'Open',
+          assignedToId: newTck.assignedToId || null,
+          assignedToName: newTck.assignedToName || null,
         }),
       });
       if (res.ok) {
@@ -493,18 +638,87 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const handleUpdateTicketStatus = useCallback(async (id: string, status: string) => {
+  const handleUpdateTicketStatus = useCallback(async (id: string, status: string, assignedToId?: string, assignedToName?: string) => {
+    try {
+      const payload: any = { status };
+      if (assignedToId !== undefined) payload.assignedToId = assignedToId;
+      if (assignedToName !== undefined) payload.assignedToName = assignedToName;
+      const res = await fetch(`/api/maintenance/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        setTickets(prev => prev.map(t => t.id === id ? { 
+          ...t, 
+          status: status as any,
+          ...(assignedToId !== undefined ? { assignedToId, assignedToName } : {})
+        } : t));
+      }
+    } catch (err) {
+      console.error('Failed to update ticket status:', err);
+    }
+  }, []);
+
+  const handleAssignTicket = useCallback(async (id: string, assignedToId: string, assignedToName: string) => {
     try {
       const res = await fetch(`/api/maintenance/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ assignedToId, assignedToName }),
       });
       if (res.ok) {
-        setTickets(prev => prev.map(t => t.id === id ? { ...t, status: status as any } : t));
+        setTickets(prev => prev.map(t => t.id === id ? { ...t, assignedToId, assignedToName } : t));
       }
     } catch (err) {
-      console.error('Failed to update ticket status:', err);
+      console.error('Failed to assign ticket to staff:', err);
+    }
+  }, []);
+
+  const handleAddStaffTask = useCallback(async (taskPayload: any): Promise<StaffTask | null> => {
+    try {
+      const res = await fetch('/api/staff-tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(taskPayload),
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setStaffTasks(prev => [created, ...prev]);
+        return created;
+      }
+    } catch (err) {
+      console.error('Failed to create staff task:', err);
+    }
+    return null;
+  }, []);
+
+  const handleUpdateStaffTask = useCallback(async (id: string, updates: any): Promise<StaffTask | null> => {
+    try {
+      const res = await fetch(`/api/staff-tasks/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setStaffTasks(prev => prev.map(t => t.id === id ? { ...t, ...updated } : t));
+        return updated;
+      }
+    } catch (err) {
+      console.error('Failed to update staff task:', err);
+    }
+    return null;
+  }, []);
+
+  const handleDeleteStaffTask = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/staff-tasks/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setStaffTasks(prev => prev.filter(t => t.id !== id));
+      }
+    } catch (err) {
+      console.error('Failed to delete staff task:', err);
     }
   }, []);
 
@@ -550,12 +764,14 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         }),
       });
       if (res.ok) {
+        const updatedInvoice = await res.json().catch(() => null);
         setInvoices(prev => prev.map(inv => (inv.id === invoiceId || inv.notes?.includes(invoiceId)) ? {
           ...inv,
           status,
-          paymentMethod,
-          paymentDate: status === 'Paid' ? today : undefined,
-          paymentChannel,
+          paymentMethod: updatedInvoice?.paymentMethod || paymentMethod || inv.paymentMethod,
+          paymentDate: status === 'Paid' ? (updatedInvoice?.paymentDate || today) : undefined,
+          paymentChannel: updatedInvoice?.paymentChannel || paymentChannel || inv.paymentChannel,
+          notes: updatedInvoice?.notes || (notes !== undefined ? notes : inv.notes),
         } : inv));
       }
     } catch (err) {
@@ -620,6 +836,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           iconName: newItem.iconName,
           badge: newItem.badge || null,
           options: newItem.options || [],
+          recurring: newItem.recurring || null,
         }),
       });
       if (res.ok) {
@@ -634,6 +851,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           iconName: saved.iconName || 'Sparkles',
           badge: saved.badge || undefined,
           options: Array.isArray(saved.options) ? saved.options : [],
+          recurring: saved.recurring || undefined,
         };
         setCatalogItems(prev => [mapped, ...prev]);
       }
@@ -657,6 +875,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           iconName: updatedItem.iconName,
           badge: updatedItem.badge || null,
           options: updatedItem.options || [],
+          recurring: updatedItem.recurring !== undefined ? updatedItem.recurring : null,
         }),
       });
       if (res.ok) {
@@ -671,6 +890,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           iconName: saved.iconName || 'Sparkles',
           badge: saved.badge || undefined,
           options: Array.isArray(saved.options) ? saved.options : [],
+          recurring: saved.recurring || undefined,
         };
         setCatalogItems(prev => prev.map(i => i.id === updatedItem.id ? mapped : i));
       }
@@ -716,7 +936,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     settings, setSettings,
     catalogItems, setCatalogItems,
     extensionRequests, setExtensionRequests,
+    staffTasks, setStaffTasks,
     searchTerm, setSearchTerm,
+    isLoading,
     onAddActivity: handleAddActivity,
     onAddNotification: handleAddNotification,
     onCreateTenant: handleCreateTenant,
@@ -724,6 +946,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     onDeleteTenant: handleDeleteTenant,
     onCreateInvoice: handleCreateInvoice,
     onAddInvoice: handleCreateInvoice,
+    onSendInvoiceToTenant: handleSendInvoiceToTenant,
     onAddAddOnRequest: handleAddAddOnRequest,
     onUpdateAddOnRequest: handleUpdateAddOnRequest,
     onAddCatalogItem: handleAddCatalogItem,
@@ -733,6 +956,10 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     onUpdateHousekeeping: handleUpdateHousekeeping,
     onAddTicket: handleAddTicket,
     onUpdateTicketStatus: handleUpdateTicketStatus,
+    onAssignTicket: handleAssignTicket,
+    onAddStaffTask: handleAddStaffTask,
+    onUpdateStaffTask: handleUpdateStaffTask,
+    onDeleteStaffTask: handleDeleteStaffTask,
     onPayInvoice: handlePayInvoice,
     onUpdateInvoiceStatus: handleUpdateInvoiceStatus,
     onAddExtensionRequest: handleAddExtensionRequest,

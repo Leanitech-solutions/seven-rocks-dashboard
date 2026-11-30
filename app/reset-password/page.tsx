@@ -4,6 +4,7 @@ import React, { useState, useEffect, FormEvent, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { KeyRound, CheckCircle2, AlertCircle, Eye, EyeOff, Loader2, Lock, ArrowRight, ShieldCheck, Mail } from 'lucide-react';
 import { SevenRocksLogo } from '../../components/SevenRocksLogo';
+import { Skeleton } from '../../components/Skeleton';
 
 function ResetPasswordContent() {
   const searchParams = useSearchParams();
@@ -141,9 +142,23 @@ function ResetPasswordContent() {
         
         {/* Loading State */}
         {verifying && (
-          <div className="py-12 flex flex-col items-center text-center space-y-4">
-            <Loader2 className="h-10 w-10 text-brand-primary animate-spin" />
-            <p className="text-sm text-brand-secondary font-medium">Verifying password reset link...</p>
+          <div className="space-y-5 animate-fade-in py-2">
+            <div className="flex flex-col items-center space-y-2 pb-2">
+              <Skeleton className="h-10 w-10 rounded-xl" />
+              <Skeleton className="h-4 w-44 rounded" />
+              <Skeleton className="h-3 w-60 rounded" />
+            </div>
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Skeleton className="h-3 w-28 rounded" />
+                <Skeleton className="h-10 w-full rounded-xl" />
+              </div>
+              <div className="space-y-1.5">
+                <Skeleton className="h-3 w-32 rounded" />
+                <Skeleton className="h-10 w-full rounded-xl" />
+              </div>
+            </div>
+            <Skeleton className="h-11 w-full rounded-xl" />
           </div>
         )}
 
@@ -352,7 +367,7 @@ function ResetPasswordContent() {
 
       {/* Footer Info */}
       <div className="mt-8 text-center text-xs text-brand-stone z-10 space-y-1">
-        <p>&copy; {new Date().getFullYear()} Seven Rocks Co-Living. Secure Password Recovery.</p>
+        <p>&copy; {new Date().getFullYear()} Seven Rocks GmbH. Secure Password Recovery.</p>
         <p className="text-[11px] opacity-75">Encrypted with modern standard cryptographic hashing.</p>
       </div>
     </div>

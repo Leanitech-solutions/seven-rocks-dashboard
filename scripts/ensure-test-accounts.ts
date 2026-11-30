@@ -7,13 +7,14 @@ import bcrypt from 'bcryptjs';
 
 async function main() {
   const hash = await bcrypt.hash('password123', 10);
+  const adminHash = await bcrypt.hash('SevenRocks!Admin2026#Secure', 10);
   
-  // 1. Admin account: admin@sevenrocks.com / password123
+  // 1. Admin account: admin@sevenrocks.com / SevenRocks!Admin2026#Secure
   const adminEmail = 'admin@sevenrocks.com';
   const existingAdmin = await db.select().from(users).where(eq(users.email, adminEmail));
   if (existingAdmin.length > 0) {
     await db.update(users).set({
-      passwordHash: hash,
+      passwordHash: adminHash,
       status: 'active',
       role: 'super_admin'
     }).where(eq(users.email, adminEmail));
@@ -22,7 +23,7 @@ async function main() {
     await db.insert(users).values({
       email: adminEmail,
       fullName: 'System Administrator',
-      passwordHash: hash,
+      passwordHash: adminHash,
       role: 'super_admin',
       status: 'active'
     });

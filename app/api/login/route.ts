@@ -30,7 +30,7 @@ export async function POST(req: Request) {
           id: u[0].id,
           email: u[0].email,
           name: u[0].fullName,
-          role: u[0].role as 'admin' | 'super_admin' | 'tenant',
+          role: u[0].role as 'admin' | 'super_admin' | 'operations' | 'finance' | 'tenant',
           department: (Array.isArray(u[0].department) ? u[0].department : []) as string[],
         };
       }

@@ -19,8 +19,8 @@ export interface AuthSession {
   id: string;
   email: string;
   name: string;
-  role: 'admin' | 'super_admin' | 'tenant';
-  department?: string[]; // e.g. ['housekeeping','maintenance','addons','tenants','notifications']
+  role: 'admin' | 'super_admin' | 'operations' | 'finance' | 'tenant';
+  department?: string[]; // e.g. ['operations','finance','housekeeping','maintenance','addons','tenants','notifications']
   iat?: number;
   exp?: number;
 }

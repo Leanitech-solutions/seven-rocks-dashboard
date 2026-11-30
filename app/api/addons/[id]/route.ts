@@ -16,8 +16,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         type: body.type,
         category: body.category,
         iconName: body.iconName,
-        badge: body.badge || null,
-        options: body.options || [],
+        badge: body.badge !== undefined ? body.badge : undefined,
+        options: body.options !== undefined ? body.options : undefined,
+        recurring: body.recurring !== undefined ? body.recurring : undefined,
         updatedAt: new Date(),
       })
       .where(eq(addOnServices.id, id))

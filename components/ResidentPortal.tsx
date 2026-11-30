@@ -40,6 +40,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { OFFICIAL_COMPANY_DETAILS } from './DocumentGeneratorView';
+import { PII_WIPED_LABEL, getTenantPiiInfo } from '../lib/pii';
 
 const ICON_MAP = {
   Dumbbell,
@@ -332,15 +333,16 @@ export default function ResidentPortal({
       priceValue: typeof item.priceVal === 'number' ? item.priceVal : (Number(String(item.price).replace(/[^0-9.]/g, '')) || 0),
       requestDate: new Date().toISOString().split('T')[0],
       status: 'Pending',
-      paymentOption: FEATURES.residentBilling ? 'Request Invoice (Pay at Desk)' : 'Monthly Statement Billing'
+      paymentOption: FEATURES.residentBilling ? 'Request Invoice (Pay at Desk)' : 'Monthly Statement Billing',
+      recurring: item.recurring || undefined
     };
 
     onAddAddOnRequest(newRequest);
     setConfirmAddOnItem(null);
     triggerSuccess(
       FEATURES.residentBilling
-        ? `Invoice requested for "${item.name}"! Your request has been submitted for front desk approval.`
-        : `Service request for "${item.name}" submitted! Management will review and include in your monthly statement.`
+        ? `Invoice requested for "${item.name}"! Note: It will take 24 hours to 48 hours to activate the subscription.`
+        : `Service request for "${item.name}" submitted! Note: It will take 24 hours to 48 hours to activate the subscription.`
     );
   };
 
@@ -402,7 +404,7 @@ export default function ResidentPortal({
     };
 
     onAddHousekeeping(newHkp);
-    triggerSuccess(`Success! Cleaning service scheduled on ${hkDate} (${hkFrequency} - €${price}).`);
+    triggerSuccess(`Success! Cleaning service scheduled on ${hkDate} (${hkFrequency} - €${price}). Note: It will take 24 hours to 48 hours to activate the subscription.`);
     setHkDate('');
     setHkNotes('');
     setHkNoticeWarning(null);
@@ -465,6 +467,7 @@ export default function ResidentPortal({
   };
 
   // Filter datasets belonging to this tenant
+  const piiInfo = useMemo(() => getTenantPiiInfo(tenant), [tenant]);
   const tenantAddOnRequests = addOnRequests.filter(r => r.tenantId === tenant.id || r.tenantName === tenant.name);
   const tenantHousekeepings = housekeepings.filter(h => h.tenantId === tenant.id || h.tenantName === tenant.name);
   const tenantTickets = tickets.filter(t => t.tenantId === tenant.id || t.tenantName === tenant.name);
@@ -861,8 +864,8 @@ export default function ResidentPortal({
                   </span>
                   <h3 className="text-2xl font-serif font-bold text-natural-dark-olive">Welcome to Seven Rocks, {tenant.name}</h3>
                   <p className="text-xs text-brand-secondary leading-relaxed max-w-xl font-medium">
-                    Your registration is complete and your ID document has been securely uploaded to our compliance vault. 
-                    Our operations team has been notified and is currently allocating your premium room and unit number.
+                    Your registration is complete. All passport &amp; personal identifiable information (PII) are reviewed by operations and securely wiped within 48 hours in compliance with GDPR regulations.
+                    Our operations team is currently allocating your premium room and unit number.
                   </p>
                 </div>
               </div>
@@ -871,7 +874,7 @@ export default function ResidentPortal({
             {/* Step Onboarding Tracker */}
             <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6">
               <h4 className="font-bold text-brand-dark text-xs uppercase tracking-widest border-b border-brand-border pb-3 font-serif italic">
-                Your Co-Living Onboarding Journey
+                Your Seven Rocks GmbH Onboarding Journey
               </h4>
 
               <div className="grid grid-cols-1 md:grid-cols-4 gap-6 relative">
@@ -888,16 +891,38 @@ export default function ResidentPortal({
                   </p>
                 </div>
 
-                {/* Step 2 */}
+                {/* Step 2: Identity Verification & PII Review */}
                 <div className="space-y-2">
                   <div className="flex items-center space-x-2">
-                    <div className="h-6 w-6 rounded-full bg-brand-primary text-white flex items-center justify-center text-[10px] font-bold shadow-brand">
-                      ✓
+                    <div className={`h-6 w-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                      piiInfo.isReviewed
+                        ? 'bg-brand-primary text-white shadow-brand'
+                        : tenant.idDocumentUrl
+                        ? 'bg-amber-500 text-white animate-pulse'
+                        : 'bg-brand-surface text-brand-stone border border-brand-border'
+                    }`}>
+                      {piiInfo.isReviewed ? '✓' : '2'}
                     </div>
-                    <span className="text-xs font-bold text-brand-dark">2. Upload ID</span>
+                    <span className="text-xs font-bold text-brand-dark">2. Identity &amp; PII Review</span>
                   </div>
-                  <p className="text-[10px] text-brand-secondary leading-relaxed font-medium truncate">
-                    Uploaded file <code className="font-mono text-[9px] bg-brand-surface border px-1 rounded text-brand-primary">{tenant.idDocumentUrl}</code>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                      piiInfo.isReviewed
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : tenant.idDocumentUrl
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : 'bg-slate-100 text-slate-700 border border-slate-200'
+                    }`}>
+                      {piiInfo.isReviewed && <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />}
+                      <span>{piiInfo.isReviewed ? 'Reviewed' : tenant.idDocumentUrl ? 'Under Review' : 'Awaiting ID'}</span>
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-brand-secondary leading-relaxed font-medium">
+                    {piiInfo.isReviewed
+                      ? 'Passport and PII reviewed. Document copy wiped within 48 hours per GDPR privacy policy.'
+                      : tenant.idDocumentUrl
+                      ? `Identity document awaiting operations review. Secure 48-hour auto-wipe window active (${piiInfo.hoursRemaining}h remaining).`
+                      : 'No official ID on file. Management will coordinate identity verification directly with you.'}
                   </p>
                 </div>
 
@@ -937,15 +962,15 @@ export default function ResidentPortal({
             <div className="bg-brand-surface/50 border border-brand-border rounded-2xl p-6 space-y-4">
               <div className="flex items-center space-x-2">
                 <Sparkles className="h-5 w-5 text-brand-primary" />
-                <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider">Premium Co-Living Amenities</h4>
+                <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider">Premium Seven Rocks GmbH Services</h4>
               </div>
               <p className="text-xs text-brand-secondary leading-relaxed font-medium">
-                Seven Rocks co-living stays include complimentary high-performance gym membership, wellness suites (saunas & steam rooms), high-speed fiber internet, and biometric smart-keys.
+                Seven Rocks GmbH stays include complimentary high-performance gym membership, wellness suites (saunas & steam rooms), high-speed fiber internet, and biometric smart-keys.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
                 <div className="p-3 bg-white border border-brand-border rounded-xl flex items-center space-x-2.5">
                   <span className="h-2 w-2 rounded-full bg-brand-primary" />
-                  <span className="font-semibold text-brand-dark">Preferred Building: {tenant.building || 'Berlin Mitte Central'}</span>
+                  <span className="font-semibold text-brand-dark">Preferred Building: {tenant.building || 'Seven Rocks'}</span>
                 </div>
                 <div className="p-3 bg-white border border-brand-border rounded-xl flex items-center space-x-2.5">
                   <span className="h-2 w-2 rounded-full bg-brand-primary" />
@@ -962,7 +987,7 @@ export default function ResidentPortal({
                     <FileText className="h-5 w-5" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider">Co-Living Terms & Policies</h4>
+                    <h4 className="font-bold text-brand-dark text-xs uppercase tracking-wider">Seven Rocks GmbH Terms & Policies</h4>
                     <p className="text-[10px] text-brand-secondary font-semibold">Review House Rules, Escrow Security policies, and community guidelines.</p>
                   </div>
                 </div>
@@ -996,7 +1021,7 @@ export default function ResidentPortal({
               
               <div className="relative bg-brand-surface text-brand-dark p-8 rounded-3xl border border-brand-stone/60 flex flex-col md:flex-row md:items-center justify-between gap-6 overflow-hidden">
                 <div className="space-y-2 z-10">
-                  <h3 className="text-2xl md:text-3xl font-serif font-bold text-natural-dark-olive">Welcome to your suite, {tenant.name}</h3>
+                  <h3 className="text-2xl md:text-3xl font-serif font-bold text-natural-dark-olive">Welcome to dashboard, {tenant.name}</h3>
                   <p className="text-xs text-brand-secondary leading-relaxed max-w-xl font-medium">
                     We are glad to have you checked-in at <strong className="text-brand-dark font-bold">{tenant.building}</strong>. 
                     Below are your lease terms, active luxury additions, and digital home services options.
@@ -1133,7 +1158,7 @@ export default function ResidentPortal({
                             <div>
                               <h5 className="text-xs font-bold text-brand-dark">Stay Extension Request</h5>
                               <p className="text-[10px] text-brand-stone font-medium mt-0.5">
-                                Select a stay extension duration between 3 Months to 1 Year. Your request will be evaluated by our property managers.
+                                Select a stay extension duration between 1 Month to 1 Year. Your request will be evaluated by our property managers.
                               </p>
                             </div>
                             <span className="text-[9px] font-bold bg-brand-surface text-brand-primary px-2 py-0.5 border border-brand-border rounded-lg uppercase tracking-wide shrink-0">
@@ -1153,6 +1178,8 @@ export default function ResidentPortal({
                                 onChange={(e) => setExtMonths(parseInt(e.target.value, 10))}
                                 className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs font-semibold text-brand-dark focus:outline-none cursor-pointer focus:ring-1 focus:ring-brand-primary"
                               >
+                                <option value={1}>1 Month Stay Extension</option>
+                                <option value={2}>2 Months Stay Extension</option>
                                 <option value={3}>3 Months Stay Extension</option>
                                 <option value={4}>4 Months Stay Extension</option>
                                 <option value={5}>5 Months Stay Extension</option>
@@ -1211,7 +1238,7 @@ export default function ResidentPortal({
                   <h4 className="font-bold text-brand-dark text-sm font-serif italic mb-4 border-b border-brand-border pb-3 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Sparkles className="h-4.5 w-4.5 text-brand-primary" />
-                      <span>Active Premium Amenities & Add-ons</span>
+                      <span>Active Add-on Services</span>
                     </div>
                     <button
                       onClick={() => setActiveTab('addons')}
@@ -1255,6 +1282,49 @@ export default function ResidentPortal({
                     <span className="text-[10.5px] bg-[#EAE8E1] border border-[#DCDAD2] text-brand-primary font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
                       <ShieldCheck className="h-3.5 w-3.5" /> Official Compliance
                     </span>
+                  </div>
+
+                  {/* Government ID & Passport Compliance Verification Record */}
+                  <div className="space-y-2">
+                    <span className="text-[11px] font-bold text-brand-stone uppercase tracking-wider block">Identity &amp; Passport Compliance Record</span>
+                    <div className="p-4 bg-brand-surface border border-brand-border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center space-x-2.5 min-w-0">
+                        <ShieldCheck className="h-5 w-5 text-brand-primary shrink-0" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="font-bold text-brand-dark">Official Government ID / Passport</p>
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${
+                              piiInfo.isReviewed
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : tenant.idDocumentUrl
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}>
+                              {piiInfo.isReviewed ? 'Reviewed' : tenant.idDocumentUrl ? 'Under Review' : 'Not Uploaded'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-brand-stone mt-0.5 leading-relaxed">
+                            {piiInfo.isReviewed
+                              ? 'Status: Reviewed. Sensitive passport & PII data wiped within 48 hours after registration per GDPR data minimization.'
+                              : tenant.idDocumentUrl
+                              ? `Status: Under Review. Identity document is being verified and will be automatically purged within 48 hours (${piiInfo.hoursRemaining}h remaining).`
+                              : 'No official identity document on file. Please provide your passport or government ID to your property manager for suite verification.'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-2 shrink-0">
+                        <span className={`text-[10px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 shadow-2xs ${
+                          piiInfo.isReviewed
+                            ? 'text-emerald-800 bg-emerald-50 border border-emerald-200'
+                            : tenant.idDocumentUrl
+                            ? 'text-amber-800 bg-amber-50 border border-amber-200'
+                            : 'text-slate-700 bg-slate-100 border border-slate-200'
+                        }`}>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{piiInfo.isReviewed ? 'Reviewed' : tenant.idDocumentUrl ? 'Under Review' : 'Awaiting Upload'}</span>
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Primary Lease Agreement */}
@@ -1538,10 +1608,32 @@ export default function ResidentPortal({
                 </div>
 
                 {/* Notifications & Announcements */}
-                <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-4">
-                  <h4 className="font-bold text-brand-dark text-sm font-serif border-b border-brand-border pb-3">
-                    Seven Rocks Announcements
-                  </h4>
+                <div
+                  className={
+                    matchingNotifications.length > 0
+                      ? "bg-white rounded-2xl border-2 border-orange-400/80 p-6 shadow-md space-y-4 animate-announcement-glow relative transition-all duration-300"
+                      : "bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-4"
+                  }
+                >
+                  <div className="flex items-center justify-between border-b border-brand-border pb-3">
+                    <div className="flex items-center gap-2">
+                      {matchingNotifications.length > 0 && (
+                        <span className="relative flex h-2.5 w-2.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
+                          <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-orange-500"></span>
+                        </span>
+                      )}
+                      <h4 className="font-bold text-brand-dark text-sm font-serif flex items-center gap-1.5">
+                        <Bell className={`w-4 h-4 ${matchingNotifications.length > 0 ? "text-orange-500 animate-bounce" : "text-brand-stone"}`} />
+                        Seven Rocks Announcements
+                      </h4>
+                    </div>
+                    {matchingNotifications.length > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200 shadow-2xs animate-pulse">
+                        {matchingNotifications.length} {matchingNotifications.length === 1 ? 'Notice' : 'Notices'}
+                      </span>
+                    )}
+                  </div>
 
                   <div className="space-y-3">
                     {matchingNotifications.length === 0 ? (
@@ -1584,7 +1676,22 @@ export default function ResidentPortal({
               </div>
               <div className="flex items-center space-x-2 bg-brand-surface px-3 py-1.5 rounded-xl border border-brand-border text-[11px] font-semibold text-brand-secondary shrink-0">
                 <Sparkles className="h-4 w-4 text-brand-primary" />
-                <span>{CATALOG_ITEMS.length} Amenities Available</span>
+                <span>{CATALOG_ITEMS.length} Add-on Services Available</span>
+              </div>
+            </div>
+
+            {/* 24h-48h Activation Notice Banner */}
+            <div className="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-4 flex items-center justify-between text-amber-900 gap-3 shadow-2xs">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-amber-100 rounded-xl text-amber-800 shrink-0">
+                  <Clock className="h-4 w-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold font-serif text-amber-950">Subscription Activation Window</h4>
+                  <p className="text-[11px] text-amber-850 font-medium leading-relaxed">
+                    Please note: Whenever you request an add-on service or package, it will take <strong>24 hours to 48 hours</strong> to activate the subscription.
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -1592,7 +1699,7 @@ export default function ResidentPortal({
             <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-brand-border pb-4">
                 <div>
-                  <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Services & Amenity Directory</h4>
+                  <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Add-on Services Directory</h4>
                   <p className="text-[10px] text-brand-stone font-medium">Select any package to request an upgrade or add-on invoice</p>
                 </div>
 
@@ -1661,11 +1768,18 @@ export default function ResidentPortal({
                           <div className="p-2 bg-brand-surface text-brand-primary rounded-lg border border-brand-border">
                             <IconComponent className="h-4 w-4" />
                           </div>
-                          {item.badge && (
-                            <span className="text-[9px] font-extrabold bg-brand-primary text-white px-2 py-0.5 rounded-full uppercase tracking-wider">
-                              {item.badge}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                            {item.recurring && item.recurring !== 'none' && (
+                              <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 capitalize flex items-center gap-1">
+                                <span>🔄</span> {item.recurring}
+                              </span>
+                            )}
+                            {item.badge && (
+                              <span className="text-[9px] font-extrabold bg-brand-primary text-white px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                {item.badge}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="space-y-0.5">
@@ -1684,7 +1798,14 @@ export default function ResidentPortal({
 
                       <div className="mt-4 pt-3 border-t border-brand-border space-y-3">
                         <div className="flex items-baseline justify-between">
-                          <span className="text-[10px] text-brand-stone font-medium">Standard rate:</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-brand-stone font-medium">Standard rate:</span>
+                            {item.recurring && item.recurring !== 'none' && (
+                              <span className="text-[9px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 capitalize">
+                                {item.recurring}
+                              </span>
+                            )}
+                          </div>
                           <strong className="text-sm font-extrabold text-brand-dark font-mono">{item.price}</strong>
                         </div>
                         
@@ -1760,7 +1881,7 @@ export default function ResidentPortal({
                     <thead>
                       <tr className="text-brand-stone font-serif italic border-b border-brand-border pb-2">
                         <th className="pb-2">Request ID</th>
-                        <th className="pb-2">Amenity Service</th>
+                        <th className="pb-2">Add-on Service</th>
                         <th className="pb-2">Request Date</th>
                         <th className="pb-2">Price Rate</th>
                         <th className="pb-2">Payment Method</th>
@@ -1792,7 +1913,7 @@ export default function ResidentPortal({
                                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                                 : 'bg-rose-50 text-rose-800 border-rose-200'
                             }`}>
-                              {req.status}
+                              {req.status === 'Pending' ? 'Pending (Activates in 24-48h)' : req.status}
                             </span>
                           </td>
                           <td className="py-3 text-right">
@@ -1829,6 +1950,21 @@ export default function ResidentPortal({
         {activeTab === 'housekeeping' && (
           <div className="space-y-6 animate-fade-in">
             
+            {/* 24h-48h Activation Notice Banner */}
+            <div className="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-4 flex items-center justify-between text-amber-900 gap-3 shadow-2xs">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-amber-100 rounded-xl text-amber-800 shrink-0">
+                  <Clock className="h-4 w-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold font-serif text-amber-950">Housekeeping &amp; Cleaning Activation Window</h4>
+                  <p className="text-[11px] text-amber-850 font-medium leading-relaxed">
+                    Please note: Whenever you request housekeeping or sanitation services, it will take <strong>24 hours to 48 hours</strong> to activate the subscription.
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
               
               {/* Form to Book clean */}
@@ -1882,12 +2018,19 @@ export default function ResidentPortal({
                     </div>
                   )}
 
+                  <div className="p-3 bg-amber-50/80 border border-amber-200/80 rounded-xl flex items-start gap-2 text-amber-900 text-xs">
+                    <Clock className="h-3.5 w-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <p className="text-[10.5px] leading-relaxed">
+                      <span className="font-bold text-amber-950">Activation Notice:</span> It will take <strong>24 hours to 48 hours</strong> to activate the subscription once booked.
+                    </p>
+                  </div>
+
                   <button
                     type="submit"
                     className="w-full py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-xl transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-brand"
                   >
                     <Brush className="h-3.5 w-3.5" />
-                    <span>Confirm Sanitation Booking</span>
+                    <span>Sanitary Booking</span>
                   </button>
                 </form>
               </div>
@@ -1942,7 +2085,7 @@ export default function ResidentPortal({
                                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                                 : 'bg-rose-50 text-rose-800 border-rose-200'
                             }`}>
-                              {hk.status}
+                              {hk.status === 'Pending' ? 'Pending (Activates in 24-48h)' : hk.status}
                             </span>
                             
                             {(hk.status === 'Scheduled' || hk.status === 'Pending' || hk.status === 'Approved') && (
@@ -2315,7 +2458,7 @@ export default function ResidentPortal({
                   <span className="text-[10px] bg-brand-bg text-natural-dark-olive border border-brand-stone/30 font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider inline-block">
                     Official Guidelines & Contracts
                   </span>
-                  <h3 className="text-xl font-serif font-bold text-natural-dark-olive">Seven Rocks Terms & Co-Living Policies</h3>
+                  <h3 className="text-xl font-serif font-bold text-natural-dark-olive">Seven Rocks GmbH Terms & Policies</h3>
                   <p className="text-xs text-brand-secondary font-medium max-w-2xl leading-relaxed">
                     Review the community code of conduct, security deposit rules, and operational procedures that ensure a safe, clean, and collaborative premium environment.
                   </p>
@@ -2378,7 +2521,7 @@ export default function ResidentPortal({
                 </div>
 
                 <div className="p-4 bg-amber-50/50 border border-amber-100 rounded-2xl text-[10px] text-brand-stone font-medium leading-relaxed">
-                  Need an official signed copy of your registration agreement or lease certificate? Please open a <strong>Support Ticket</strong> and our Berlin Mitte team will email it to you.
+                  Need an official signed copy of your registration agreement or lease certificate? Please open a <strong>Support Ticket</strong> and our Seven Rocks team will email it to you.
                 </div>
               </div>
 
@@ -2583,6 +2726,20 @@ export default function ResidentPortal({
                           <td>:</td>
                           <td className="font-bold">{viewingInvoice.status}</td>
                         </tr>
+                        {viewingInvoice.status === 'Paid' && (
+                          <>
+                            <tr>
+                              <td className="font-medium text-slate-600">Payment Mode</td>
+                              <td>:</td>
+                              <td className="font-bold text-slate-900">{viewingInvoice.paymentMethod || 'Desk Settlement'}</td>
+                            </tr>
+                            <tr>
+                              <td className="font-medium text-slate-600">Payment Date</td>
+                              <td>:</td>
+                              <td className="font-mono text-slate-900">{viewingInvoice.paymentDate || viewingInvoice.date}</td>
+                            </tr>
+                          </>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -2671,7 +2828,7 @@ export default function ResidentPortal({
                         const vat = net * 0.20;
                         rows.push({
                           pos: pos++,
-                          desc: 'Add-On Services & Amenity Subscriptions',
+                          desc: 'Add-On Services Subscriptions',
                           net: net,
                           vatRate: '20%',
                           vat: vat,
@@ -2727,20 +2884,54 @@ export default function ResidentPortal({
                 </div>
               </div>
 
-              {/* Payment Instructions / Bank Details */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-[11px] text-slate-700">
-                <div className="flex items-center space-x-2 text-slate-900 font-bold text-xs">
-                  <CreditCard className="h-4 w-4 text-brand-primary" />
-                  <span>Payment Information &amp; Banking Details</span>
+              {/* Paper Trail Section if Paid, or Payment Instructions if Unpaid */}
+              {viewingInvoice.status === 'Paid' ? (
+                <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2 text-[11px] text-emerald-950">
+                  <div className="flex items-center justify-between border-b border-emerald-200/80 pb-1.5">
+                    <span className="font-bold uppercase tracking-wider text-[10px] flex items-center gap-1.5 text-emerald-900">
+                      <span className="inline-block w-2 h-2 rounded-full bg-emerald-600"></span>
+                      Official Settlement Paper Trail / Zahlungsbeleg
+                    </span>
+                    <span className="font-bold text-emerald-800 bg-white border border-emerald-300 px-2 py-0.5 rounded text-[10px]">
+                      PAID IN FULL
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                    <div>
+                      <p className="text-[9.5px] text-emerald-800/80 uppercase font-semibold">Mode of Payment</p>
+                      <p className="font-bold text-emerald-950">{viewingInvoice.paymentMethod || 'Desk Settlement'}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9.5px] text-emerald-800/80 uppercase font-semibold">Settlement Channel</p>
+                      <p className="font-semibold text-emerald-950">{viewingInvoice.paymentChannel === 'Desk' ? 'Front Desk / Reception' : (viewingInvoice.paymentChannel || 'Front Desk')}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9.5px] text-emerald-800/80 uppercase font-semibold">Settlement Date</p>
+                      <p className="font-mono text-emerald-950">{viewingInvoice.paymentDate || viewingInvoice.date}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9.5px] text-emerald-800/80 uppercase font-semibold">Audit Reference</p>
+                      <p className="font-mono text-emerald-950 truncate" title={viewingInvoice.notes || 'Settled at front desk'}>
+                        {viewingInvoice.notes || 'Verified & Settled'}
+                      </p>
+                    </div>
+                  </div>
                 </div>
-                <p>
-                  <strong>Bank:</strong> {OFFICIAL_COMPANY_DETAILS.bank}<br />
-                  <strong>IBAN:</strong> {OFFICIAL_COMPANY_DETAILS.iban} &bull; <strong>BIC:</strong> {OFFICIAL_COMPANY_DETAILS.bic}
-                </p>
-                <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-200">
-                  Desk Payment: You can also settle this invoice in person at reception via Cash, Terminal (Debit/Credit Card), or Apple/Google Pay.
-                </p>
-              </div>
+              ) : (
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-[11px] text-slate-700">
+                  <div className="flex items-center space-x-2 text-slate-900 font-bold text-xs">
+                    <CreditCard className="h-4 w-4 text-brand-primary" />
+                    <span>Payment Information &amp; Banking Details</span>
+                  </div>
+                  <p>
+                    <strong>Bank:</strong> {OFFICIAL_COMPANY_DETAILS.bank}<br />
+                    <strong>IBAN:</strong> {OFFICIAL_COMPANY_DETAILS.iban} &bull; <strong>BIC:</strong> {OFFICIAL_COMPANY_DETAILS.bic}
+                  </p>
+                  <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-200">
+                    Desk Payment: You can also settle this invoice in person at reception via Cash, Terminal (Debit/Credit Card), or Apple/Google Pay.
+                  </p>
+                </div>
+              )}
 
             </div>
 
@@ -2872,7 +3063,7 @@ export default function ResidentPortal({
             <div className="bg-brand-surface text-brand-dark p-6 flex justify-between items-center shrink-0 border-b border-brand-stone/60">
               <div className="space-y-1">
                 <h3 className="font-bold text-natural-dark-olive text-base font-serif">Community Guidelines, Terms & Policies</h3>
-                <p className="text-xs text-brand-secondary font-medium">Seven Rocks Premium Co-Living Stays Agreements</p>
+                <p className="text-xs text-brand-secondary font-medium">Seven Rocks GmbH Stays Agreements</p>
               </div>
               <button 
                 onClick={() => {
@@ -3033,7 +3224,7 @@ export default function ResidentPortal({
               <h3 className="font-bold text-natural-dark-olive text-lg font-serif">
                 {confirmAddOnItem.name}
               </h3>
-              <p className="text-xs text-brand-secondary font-medium">Seven Rocks Premium Co-Living Stays</p>
+              <p className="text-xs text-brand-secondary font-medium">Seven Rocks GmbH Stays</p>
             </div>
 
             {/* Body */}
@@ -3043,6 +3234,14 @@ export default function ResidentPortal({
                   <span className="text-brand-stone font-semibold">Price Rate:</span>
                   <strong className="text-brand-primary text-sm font-mono">{confirmAddOnItem.price}</strong>
                 </div>
+                {confirmAddOnItem.recurring && confirmAddOnItem.recurring !== 'none' && (
+                  <div className="flex justify-between items-center border-b border-brand-border/60 pb-2">
+                    <span className="text-brand-stone font-semibold">Recurring Frequency:</span>
+                    <span className="text-blue-700 font-bold capitalize bg-blue-50 px-2 py-0.5 rounded border border-blue-200 text-[11px] flex items-center gap-1">
+                      <span>🔄</span> {confirmAddOnItem.recurring}
+                    </span>
+                  </div>
+                )}
                 <p className="text-[11px] text-brand-secondary font-medium leading-relaxed pt-1">
                   {confirmAddOnItem.desc}
                 </p>
@@ -3068,6 +3267,15 @@ export default function ResidentPortal({
                     ? 'Upon submitting this request, an invoice will be generated. You can settle payment directly at the reception desk via cash, card, or Apple Pay.'
                     : 'Your request will be submitted to the management team for review. Once approved, the service fee will be included in your monthly statement.'}
                 </p>
+              </div>
+
+              {/* 24-48 hours activation notice */}
+              <div className="p-3.5 bg-amber-50 border border-amber-200/80 rounded-2xl flex items-start space-x-2.5 text-xs text-amber-900">
+                <Clock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="text-[11px] leading-relaxed">
+                  <strong className="font-bold block text-amber-950">Subscription Activation Window</strong>
+                  Please note: It will take <strong>24 hours to 48 hours</strong> to activate this subscription once requested.
+                </div>
               </div>
 
               <p className="text-[10px] text-brand-stone font-medium leading-relaxed bg-amber-50/50 p-3 rounded-xl border border-amber-100">
@@ -3162,7 +3370,23 @@ export default function ResidentPortal({
 
             {/* Viewer Content */}
             <div className="p-4 bg-slate-100 flex-1 overflow-auto flex items-center justify-center min-h-[420px]">
-              {(activePreviewDoc.fileUrl.toLowerCase().includes('.pdf') || activePreviewDoc.fileName.toLowerCase().endsWith('.pdf')) ? (
+              {activePreviewDoc.fileUrl === PII_WIPED_LABEL || (activePreviewDoc as any).wiped || !activePreviewDoc.fileUrl ? (
+                <div className="text-center p-8 space-y-3 bg-white rounded-2xl border border-brand-border/60 max-w-md mx-auto shadow-xs">
+                  <div className="p-3 bg-emerald-50 text-emerald-800 rounded-full w-12 h-12 mx-auto flex items-center justify-center border border-emerald-200 shadow-2xs">
+                    <ShieldCheck className="h-6 w-6" />
+                  </div>
+                  <h4 className="font-bold text-brand-dark text-base font-serif">PII Record Securely Wiped</h4>
+                  <p className="text-xs text-brand-secondary leading-relaxed">
+                    This identity document has been verified by compliance operations and permanently purged from server storage in accordance with the mandatory 48-hour GDPR data retention policy.
+                  </p>
+                  <div className="pt-2">
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                      Status: Reviewed &amp; Wiped
+                    </span>
+                  </div>
+                </div>
+              ) : (activePreviewDoc.fileUrl.toLowerCase().includes('.pdf') || activePreviewDoc.fileName.toLowerCase().endsWith('.pdf')) ? (
                 <iframe
                   src={activePreviewDoc.fileUrl}
                   className="w-full h-[68vh] rounded-xl border border-brand-border bg-white shadow-inner"

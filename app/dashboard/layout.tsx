@@ -3,12 +3,14 @@ import React, { useState } from 'react';
 import { DashboardProvider, useDashboardContext } from '../../DashboardContext';
 import Sidebar from '../../components/Sidebar';
 import Header from '../../components/Header';
+import CsvExportModal, { ExportDatasetType } from '../../components/CsvExportModal';
 import { usePathname, useRouter } from 'next/navigation';
 import { HelpCircle, X } from 'lucide-react';
 
 function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showQuickPolicyDrawer, setShowQuickPolicyDrawer] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
   
   const pathname = usePathname();
   const router = useRouter();
@@ -16,6 +18,15 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
   
   const { searchTerm, setSearchTerm } = ctx;
   const activeTab = pathname?.split('/').pop() || 'dashboard';
+
+  const tabDatasetMap: Record<string, ExportDatasetType> = {
+    billing: 'invoices',
+    tenants: 'tenants',
+    addons: 'addons',
+    housekeeping: 'housekeeping',
+    verification: 'verification'
+  };
+  const activeDataset: ExportDatasetType = tabDatasetMap[activeTab] || 'invoices';
 
   const handleLogout = async () => {
     try {
@@ -30,7 +41,7 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
     'dashboard': 'Overview Dashboard',
     'tenants': 'Resident Leasehold Directory',
     'notifications': 'App Alerts Center',
-    'addons': 'Add-on Services & Amenities',
+    'addons': 'Add-on Services',
     'housekeeping': 'Sanitation & Work Orders',
     'billing': 'Financials & Invoicing',
     'verification': 'Staff Verification Checklist',
@@ -59,6 +70,7 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
           setSearchTerm={setSearchTerm}
           onOpenFaq={() => setShowQuickPolicyDrawer(true)}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onOpenExport={() => setShowExportModal(true)}
         />
 
         <main className="flex-1 overflow-y-auto p-4 md:p-8 bg-slate-50">
@@ -113,6 +125,19 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       )}
+
+      {/* CSV Export Center Modal */}
+      <CsvExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        initialDataset={activeDataset}
+        invoices={ctx.invoices}
+        tenants={ctx.tenants}
+        addOnRequests={ctx.addOnRequests}
+        housekeepings={ctx.housekeepings}
+        tickets={ctx.tickets}
+        onAddActivity={ctx.onAddActivity}
+      />
     </div>
   );
 }

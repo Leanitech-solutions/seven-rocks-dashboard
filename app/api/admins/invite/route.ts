@@ -10,7 +10,7 @@ import { cookies } from 'next/headers';
 
 export async function POST(req: Request) {
   try {
-    const { email, department } = await req.json();
+    const { email, department, role, fullName } = await req.json();
     const cookieStore = await cookies();
     const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
     const session = await parseSessionCookie(sessionVal);
@@ -31,13 +31,24 @@ export async function POST(req: Request) {
     const token = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
+    const assignedRole = role === 'operations' || role === 'finance' || role === 'admin' ? role : 'admin';
+    const defaultName = assignedRole === 'operations' ? 'Operations Admin' : assignedRole === 'finance' ? 'Finance Admin' : 'Administrator';
+
+    const deptList = Array.isArray(department) && department.length > 0 
+      ? department 
+      : assignedRole === 'operations' 
+      ? ['operations'] 
+      : assignedRole === 'finance' 
+      ? ['finance'] 
+      : [];
+
     await db.insert(users).values({
       email,
       passwordHash: '',
-      role: 'admin',
-      fullName: 'Administrator',
+      role: assignedRole,
+      fullName: fullName?.trim() || defaultName,
       status: 'pending',
-      department: Array.isArray(department) ? department : [],
+      department: deptList,
       onboardingToken: token,
       onboardingTokenExpiresAt: expiresAt,
     });
@@ -46,7 +57,7 @@ export async function POST(req: Request) {
 
     await sendEmail({
       to: email,
-      subject: 'Invitation to manage Seven Rocks Co-Living',
+      subject: 'Invitation to manage Seven Rocks GmbH',
       html: `
         <div style="font-family: Arial, sans-serif; padding: 24px; color: #1e293b; max-width: 500px; border: 1px solid #e2e8f0; border-radius: 12px;">
           <h2 style="color: #059669;">Admin Invitation</h2>
