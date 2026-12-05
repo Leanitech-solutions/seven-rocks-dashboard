@@ -4,6 +4,8 @@ import { tenants, users, activityLogs } from '../../../../server/schema';
 import { eq } from 'drizzle-orm';
 import crypto from 'crypto';
 import { sendPasswordResetEmail } from '../../../../lib/email';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '../../../../lib/rateLimit';
+import { getAppBaseUrl } from '../../../../lib/appUrl';
 
 export async function POST(req: Request) {
   try {
@@ -14,6 +16,16 @@ export async function POST(req: Request) {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    const clientIp = getClientIp(req);
+
+    const ipLimit = checkRateLimit(`forgot-ip:${clientIp}`, 5, 60 * 1000);
+    if (!ipLimit.allowed) {
+      return rateLimitResponse('Too many password reset requests. Please try again later.', ipLimit.retryAfterSeconds);
+    }
+    const emailLimit = checkRateLimit(`forgot-email:${cleanEmail}`, 3, 60 * 1000);
+    if (!emailLimit.allowed) {
+      return rateLimitResponse('Too many reset emails requested for this address. Please wait before trying again.', emailLimit.retryAfterSeconds);
+    }
 
     // 1. Check in tenants
     const matchedTenants = await db.select().from(tenants).where(eq(tenants.email, cleanEmail));
@@ -30,7 +42,6 @@ export async function POST(req: Request) {
     };
 
     if (!matchedTenant && !matchedUser) {
-      console.log(`🔒 [FORGOT-PASSWORD] Reset requested for non-existent email: ${cleanEmail}`);
       // Sleep slightly to mitigate timing attacks
       await new Promise(r => setTimeout(r, 200));
       return NextResponse.json(successResponse);
@@ -58,13 +69,8 @@ export async function POST(req: Request) {
       }).where(eq(users.id, matchedUser.id));
     }
 
-    // Determine host origin for reset URL
-    const hostHeader = req.headers.get('host') || 'localhost:3000';
-    const protocol = req.headers.get('x-forwarded-proto') || 'http';
-    const origin = req.headers.get('origin') || `${protocol}://${hostHeader}`;
-    const resetUrl = `${origin}/reset-password?token=${token}`;
-
-    console.log(`🔑 [FORGOT-PASSWORD] Generated reset token for ${cleanEmail}: ${token}`);
+    // Determine canonical base URL for reset link
+    const resetUrl = `${getAppBaseUrl(req)}/reset-password?token=${token}`;
 
     // Send reset email
     const emailResult = await sendPasswordResetEmail({
@@ -96,6 +102,6 @@ export async function POST(req: Request) {
     return NextResponse.json(successResponse);
   } catch (error: any) {
     console.error('Password reset request error:', error);
-    return NextResponse.json({ error: error.message || 'An error occurred processing your request.' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

@@ -2,13 +2,11 @@
 import React, { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import LoginView from '../components/LoginView';
-import { useDashboardContext } from '../DashboardContext';
 import { OnboardingCardSkeleton } from '../components/Skeleton';
 
 function RootPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const ctx = useDashboardContext();
   const [authError, setAuthError] = useState<string>('');
 
   useEffect(() => {
@@ -18,11 +16,9 @@ function RootPageContent() {
   }, [searchParams]);
 
   const handleLogin = (role: 'admin' | 'tenant') => {
-    // Cookie is set via /api/login HTTP headers
+    // Cookie is set via /api/login or /api/register HTTP headers
     router.push(role === 'admin' ? '/dashboard' : '/portal');
   };
-
-  const tenantList = ctx?.tenants || [];
 
   return (
     <>
@@ -34,11 +30,10 @@ function RootPageContent() {
           </button>
         </div>
       )}
-      <LoginView 
-        tenants={tenantList} 
-        onLogin={handleLogin} 
-        onSignUp={() => {}} 
-        onUpdateTenant={ctx?.onUpdateTenant || (() => {})} 
+      <LoginView
+        tenants={[]}
+        onLogin={handleLogin}
+        onSignUp={() => {}}
       />
     </>
   );

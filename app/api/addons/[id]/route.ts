@@ -2,9 +2,13 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
 import { addOnServices } from '../../../../server/schema';
 import { eq } from 'drizzle-orm';
+import { STAFF_ROLES, requireRoles } from '../../../../lib/apiAuth';
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     const body = await req.json();
     const updated = await db.update(addOnServices)
@@ -32,6 +36,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     await db.delete(addOnServices).where(eq(addOnServices.id, id));
     return NextResponse.json({ success: true });

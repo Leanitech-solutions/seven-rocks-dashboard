@@ -4,32 +4,23 @@ import { notifications, tenants } from '../../../server/schema';
 import { desc } from 'drizzle-orm';
 import { sendEmail } from '../../../lib/email';
 
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
-import { cookies } from 'next/headers';
-
-async function checkAdmin() {
-  const cookieStore = await cookies();
-  const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await parseSessionCookie(sessionVal);
-  if (!session || (session.role !== 'admin' && session.role !== 'super_admin')) {
-    return false;
-  }
-  return true;
-}
+import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
 
 export async function GET() {
   try {
-    if (!(await checkAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
     const allNotifications = await db.select().from(notifications).orderBy(desc(notifications.sentAt));
     return NextResponse.json(allNotifications);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
   try {
-    if (!(await checkAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
     const data = await req.json();
 
     // 1. Fetch tenants to resolve email recipients
@@ -121,6 +112,6 @@ export async function POST(req: Request) {
       emailDispatchError: dispatchError
     });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

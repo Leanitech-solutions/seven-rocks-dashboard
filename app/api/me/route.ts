@@ -41,6 +41,6 @@ export async function GET() {
       },
     });
   } catch (error: any) {
-    return NextResponse.json({ authenticated: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ authenticated: false, error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

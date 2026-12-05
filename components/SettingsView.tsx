@@ -45,8 +45,6 @@ export default function SettingsView({
   // Rule Lock states local copies
   const [lockSingleUse, setLockSingleUse] = useState(settings.lockSingleUseTermsTo6Months);
   const [enforceNotice, setEnforceNotice] = useState(settings.requiresNotice24To48Hours);
-  const [enforceGdpr, setEnforceGdpr] = useState(settings.enforceGdprAnonymization);
-  const [enable2FA, setEnable2FA] = useState(settings.enableTwoFactorAuthLock);
 
   // Policy Management states
   const [editingPolicy, setEditingPolicy] = useState<PolicyFAQ | null>(null);
@@ -88,15 +86,15 @@ export default function SettingsView({
       ...settings,
       lockSingleUseTermsTo6Months: lockSingleUse,
       requiresNotice24To48Hours: enforceNotice,
-      enforceGdprAnonymization: enforceGdpr,
-      enableTwoFactorAuthLock: enable2FA
+      enforceGdprAnonymization: true,
+      enableTwoFactorAuthLock: false
     };
     onUpdateSettings(updatedSettings);
 
     onAddActivity(
       'tenant',
       'Updated Property Operational Locks',
-      `Locked lease length: ${lockSingleUse ? 'ON' : 'OFF'}. Enforced notice: ${enforceNotice ? 'ON' : 'OFF'}. GDPR Vaulting: ${enforceGdpr ? 'ON' : 'OFF'}. 2FA Access Lock: ${enable2FA ? 'ON' : 'OFF'}.`
+      `Locked lease length: ${lockSingleUse ? 'ON' : 'OFF'}. Enforced notice: ${enforceNotice ? 'ON' : 'OFF'}. GDPR Erasure & Anonymization: MANDATORY ON.`
     );
 
     showToast('Property parameters successfully updated. Policy adjustments applied across active compliance checklist rules.');
@@ -173,50 +171,34 @@ export default function SettingsView({
                   </button>
                 </div>
 
-                {/* Rule Toggle 3 */}
-                <div className="flex items-start justify-between gap-4 p-4 bg-brand-surface border border-brand-border rounded-xl">
+                {/* Rule Lock 3 — Mandatory Austrian GDPR / DSG Enforcement */}
+                <div className="flex items-start justify-between gap-4 p-4 bg-emerald-50/40 border border-emerald-200/80 rounded-xl">
                   <div className="space-y-1">
                     <span className="font-bold text-brand-dark block">
-                      Enforce GDPR 30-Day Check-Out Anonymization
+                      Enforce GDPR Check-Out Erasure &amp; Anonymization
                     </span>
                     <p className="text-brand-secondary leading-normal font-medium">
-                      Auto-scrub checked-out tenant logging activities and securely delete uploaded identity/passport records from the persistent cloud server after a 30-day audit window.
+                      Mandatory Austrian GDPR/DSG policy: automatically scrubs operational logs, anonymizes checked-out profiles, and destroys cloud documents after the scheduled TTL window while preserving statutory 7-year BAO § 132 invoices.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setEnforceGdpr(!enforceGdpr)}
-                    className="shrink-0 text-brand-secondary transition-colors cursor-pointer"
-                  >
-                    {enforceGdpr ? (
-                      <ToggleRight className="h-7 w-7 text-brand-primary" />
-                    ) : (
-                      <ToggleLeft className="h-7 w-7 text-[#A8A294]" />
-                    )}
-                  </button>
+                  <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    Mandatory Active
+                  </span>
                 </div>
 
-                {/* Rule Toggle 4 */}
-                <div className="flex items-start justify-between gap-4 p-4 bg-brand-surface border border-brand-border rounded-xl">
+                {/* Rule Lock 4 — Role-Based Access Control & § 50 DSG Audit Protection */}
+                <div className="flex items-start justify-between gap-4 p-4 bg-emerald-50/40 border border-emerald-200/80 rounded-xl">
                   <div className="space-y-1">
                     <span className="font-bold text-brand-dark block">
-                      Enable Portal Security 2FA Verification Lockage
+                      Role-Based Staff Access &amp; &sect; 50 DSG Audit Logging
                     </span>
                     <p className="text-brand-secondary leading-normal font-medium">
-                      Activates mandatory secondary verification pins and admin authorization gates before changing pricing parameters or manually executing guest check-out logs.
+                      Billing modifications, pricing parameters, document streams, and GDPR data exports require authenticated staff/admin RBAC roles and are logged under Austrian &sect; 50 DSG.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setEnable2FA(!enable2FA)}
-                    className="shrink-0 text-brand-secondary transition-colors cursor-pointer"
-                  >
-                    {enable2FA ? (
-                      <ToggleRight className="h-7 w-7 text-brand-primary" />
-                    ) : (
-                      <ToggleLeft className="h-7 w-7 text-[#A8A294]" />
-                    )}
-                  </button>
+                  <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    Mandatory Active
+                  </span>
                 </div>
               </div>
             </div>

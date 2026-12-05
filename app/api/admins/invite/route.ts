@@ -5,19 +5,15 @@ import { eq } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { sendEmail } from '../../../../lib/email';
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../../lib/auth';
-import { cookies } from 'next/headers';
+import { requireRoles } from '../../../../lib/apiAuth';
+import { getAppBaseUrl } from '../../../../lib/appUrl';
 
 export async function POST(req: Request) {
   try {
-    const { email, department, role, fullName } = await req.json();
-    const cookieStore = await cookies();
-    const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await parseSessionCookie(sessionVal);
+    const auth = await requireRoles(['super_admin']);
+    if (auth.error) return auth.error;
 
-    if (!session || session.role !== 'super_admin') {
-      return NextResponse.json({ error: 'Only super admins can invite admins' }, { status: 403 });
-    }
+    const { email, department, role, fullName } = await req.json();
 
     if (!email) {
       return NextResponse.json({ error: 'Email is required' }, { status: 400 });
@@ -53,7 +49,7 @@ export async function POST(req: Request) {
       onboardingTokenExpiresAt: expiresAt,
     });
 
-    const inviteUrl = `${req.headers.get('origin') || 'http://localhost:3000'}/onboard?token=${token}`;
+    const inviteUrl = `${getAppBaseUrl(req)}/onboard?token=${token}`;
 
     await sendEmail({
       to: email,
@@ -73,6 +69,6 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ success: true, message: 'Invitation sent successfully' });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

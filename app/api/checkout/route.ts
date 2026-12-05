@@ -4,28 +4,17 @@ import { tenants } from '../../../server/schema';
 import { eq } from 'drizzle-orm';
 import crypto from 'crypto';
 import { sendPostCheckoutRetentionEmail } from '../../../lib/email';
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
-import { cookies } from 'next/headers';
+import { requireRoles } from '../../../lib/apiAuth';
+import { getAppBaseUrl } from '../../../lib/appUrl';
 
 const isUUID = (str: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
-async function checkAdmin() {
-  const cookieStore = await cookies();
-  const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await parseSessionCookie(sessionVal);
-  if (!session || (session.role !== 'admin' && session.role !== 'super_admin')) {
-    return null;
-  }
-  return session;
-}
-
 export async function POST(req: Request) {
   try {
-    const adminSession = await checkAdmin();
-    if (!adminSession) {
-      return NextResponse.json({ error: 'Unauthorized: Admin clearance required' }, { status: 401 });
-    }
+    const auth = await requireRoles(['super_admin', 'admin', 'operations']);
+    if (auth.error) return auth.error;
+    const adminSession = auth.session;
 
     const body = await req.json();
     const { 
@@ -119,8 +108,7 @@ export async function POST(req: Request) {
     const updatedTenant = updatedRows[0];
 
     // 4. Send post-checkout retention notice email to resident
-    const baseUrl = process.env.NEXTAUTH_URL || process.env.BASE_URL || 'http://localhost:3000';
-    const retentionUrl = `${baseUrl}/retention?id=${existingTenant.id}&token=${retentionToken}`;
+    const retentionUrl = `${getAppBaseUrl(req)}/retention?id=${existingTenant.id}&token=${retentionToken}`;
 
     let emailResult: { success: boolean; messageId?: string; error?: string } = { success: false, error: '' };
     try {
@@ -154,6 +142,6 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error('Checkout processing error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to process checkout' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

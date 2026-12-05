@@ -5,6 +5,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { KeyRound, CheckCircle2, AlertCircle, Eye, EyeOff, Loader2, Lock, Building, ArrowRight, ShieldCheck, Mail } from 'lucide-react';
 import { SevenRocksLogo } from '../../components/SevenRocksLogo';
 import { Skeleton } from '../../components/Skeleton';
+import { validatePasswordStrength } from '../../lib/passwordPolicy';
+import { LegalFooter } from '../../components/LegalFooter';
 
 function OnboardingContent() {
   const searchParams = useSearchParams();
@@ -80,8 +82,9 @@ function OnboardingContent() {
     e.preventDefault();
     setFormError('');
 
-    if (password.length < 6) {
-      setFormError('Password must be at least 6 characters long.');
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      setFormError(passwordError);
       return;
     }
 
@@ -104,13 +107,6 @@ function OnboardingContent() {
       if (!res.ok || data.error) {
         setFormError(data.error || 'Failed to set password. Please try again.');
       } else {
-        if (data.tenant || tenant) {
-          const t = data.tenant || tenant;
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('logged_in_tenant_id', t.id);
-            localStorage.setItem('logged_in_tenant_email', t.email);
-          }
-        }
         setIsSuccess(true);
       }
     } catch (err: any) {
@@ -203,12 +199,6 @@ function OnboardingContent() {
 
             <button
               onClick={() => {
-                if (tenant) {
-                  if (typeof window !== 'undefined') {
-                    localStorage.setItem('logged_in_tenant_id', tenant.id);
-                    localStorage.setItem('logged_in_tenant_email', tenant.email);
-                  }
-                }
                 router.push(userType === 'admin' ? '/dashboard' : '/portal');
               }}
               className="w-full py-3.5 bg-brand-primary hover:bg-brand-dark text-white font-bold rounded-xl text-sm transition-all shadow-brand flex items-center justify-center gap-2 cursor-pointer"
@@ -364,9 +354,10 @@ function OnboardingContent() {
       </div>
 
       {/* Footer */}
-      <p className="mt-8 text-[11px] text-brand-secondary z-10 text-center font-medium">
-        Seven Rocks GmbH Property Portal &bull; Secure Onboarding System
-      </p>
+      <LegalFooter
+        variant="light"
+        className="mt-8 bg-transparent border-brand-border/60 z-10"
+      />
     </div>
   );
 }

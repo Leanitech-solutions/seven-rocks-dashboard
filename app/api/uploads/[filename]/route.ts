@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs/promises';
 import path from 'path';
+import { STAFF_ROLES, requireRoles } from '../../../../lib/apiAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +24,9 @@ export async function GET(
   { params }: { params: Promise<{ filename: string }> }
 ) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { filename } = await params;
     const safeFilename = path.basename(filename);
     const filePath = path.join(process.cwd(), 'public', 'uploads', safeFilename);
@@ -36,13 +40,15 @@ export async function GET(
     const fileBuffer = await fs.readFile(filePath);
     const ext = path.extname(safeFilename).toLowerCase();
     const contentType = MIME_MAP[ext] || 'application/octet-stream';
+    const isSvg = contentType === 'image/svg+xml';
 
     return new NextResponse(fileBuffer, {
       status: 200,
       headers: {
         'Content-Type': contentType,
-        'Content-Disposition': `inline; filename="${safeFilename}"`,
-        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+        'Content-Disposition': `${isSvg ? 'attachment' : 'inline'}; filename="${safeFilename}"`,
+        'Cache-Control': 'private, no-store, max-age=0',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   } catch (error: any) {

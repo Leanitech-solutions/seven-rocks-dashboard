@@ -18,13 +18,17 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { SevenRocksLogo } from './SevenRocksLogo';
+import { LegalFooter } from './LegalFooter';
+import { LEGAL_ENTITY } from '../lib/legalEntity';
+import Link from 'next/link';
 import { Tenant } from '../types';
 import { useToast } from '../lib/useToast';
+import { validatePasswordStrength } from '../lib/passwordPolicy';
 
 interface LoginViewProps {
-  tenants: Tenant[];
+  tenants?: Tenant[];
   onLogin: (role: 'admin' | 'tenant', tenantId?: string, email?: string) => void;
-  onSignUp: (newTenant: Tenant) => void;
+  onSignUp?: (newTenant: Tenant) => void;
   onUpdateTenant?: (updated: Tenant) => void;
 }
 
@@ -43,7 +47,7 @@ const getDefaultCheckOutDate = (): string => {
   return formatDateYMD(d);
 };
 
-export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }: LoginViewProps) {
+export default function LoginView({ tenants = [], onLogin, onSignUp, onUpdateTenant }: LoginViewProps) {
   const { showToast, ToastElement } = useToast();
   const [activeTab, setActiveTab] = useState<'resident' | 'staff'>('resident');
   
@@ -74,9 +78,12 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
   const [signUpPropertyLocation, setSignUpPropertyLocation] = useState('Seven Rocks');
   const [signUpCheckIn, setSignUpCheckIn] = useState(getDefaultCheckInDate);
   const [signUpCheckOut, setSignUpCheckOut] = useState(getDefaultCheckOutDate);
+  const [signUpAgeConfirmed, setSignUpAgeConfirmed] = useState(false);
+  const [signUpPrivacyAccepted, setSignUpPrivacyAccepted] = useState(false);
+  const [isSignUpSubmitting, setIsSignUpSubmitting] = useState(false);
   const [signUpSuccess, setSignUpSuccess] = useState(false);
   const [registeredTenantId, setRegisteredTenantId] = useState('');
-  const [openTermsModal, setOpenTermsModal] = useState<'gdpr' | 'terms' | 'security' | null>(null);
+  const [openTermsModal, setOpenTermsModal] = useState<'gdpr' | 'terms' | 'security' | 'cookies' | null>(null);
 
   const handleResidentSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -173,69 +180,56 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
 
   const handleSignUpSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    
-    if (!signUpName.trim() || !signUpEmail.trim() || !signUpPhone.trim() || !signUpPassword.trim()) {
-      showToast("Please fill in all contact details and set a secure password.", 'error');
+
+    if (!signUpName.trim() || !signUpEmail.trim() || !signUpPhone.trim() || !signUpPassword) {
+      showToast('Please fill in all contact details and set a secure password.', 'error');
       return;
     }
 
-    if (signUpPassword.trim().length < 8) {
-      showToast("Password must be at least 8 characters long.", 'error');
+    const passwordError = validatePasswordStrength(signUpPassword);
+    if (passwordError) {
+      showToast(passwordError, 'error');
+      return;
+    }
+
+    if (!signUpAgeConfirmed) {
+      showToast('Please confirm you meet the minimum age requirement (14+ under Austrian law).', 'error');
+      return;
+    }
+
+    if (!signUpPrivacyAccepted) {
+      showToast('Please acknowledge the Data Protection Notice and Terms of Use before applying.', 'error');
       return;
     }
 
     const checkinDate = new Date(signUpCheckIn);
     const checkoutDate = new Date(signUpCheckOut);
-    
-    if (checkoutDate.getTime() <= checkinDate.getTime()) {
-      showToast("Check-out date must be after check-in date.", 'error');
+
+    if (Number.isNaN(checkinDate.getTime()) || Number.isNaN(checkoutDate.getTime()) || checkoutDate.getTime() <= checkinDate.getTime()) {
+      showToast('Check-out date must be after check-in date.', 'error');
       return;
     }
 
-    const diffMs = checkoutDate.getTime() - checkinDate.getTime();
-    const leaseMonths = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24 * 30.4)));
-
-    // Default standard rent
-    const rent = 1200;
-
-    const depositMultiplier = leaseMonths < 6 ? 1.5 : 2;
-    const deposit = rent * depositMultiplier;
-
-    // POST to API — server will hash the password with bcrypt before storing
+    setIsSignUpSubmitting(true);
     try {
-      const res = await fetch('/api/tenants', {
+      const res = await fetch('/api/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: `self-reg-${Date.now()}`,
           fullName: signUpName.trim(),
           email: signUpEmail.trim().toLowerCase(),
-          password: signUpPassword.trim(), // hashed server-side
+          password: signUpPassword,
           phone: signUpPhone.trim(),
-          roomNumber: '',
           propertyType: signUpPropertyType.trim(),
-          propertyLocation: 'Seven Rocks',
-          building: 'Seven Rocks',
           leaseStart: signUpCheckIn,
           leaseEnd: signUpCheckOut,
-          contractLengthMonths: leaseMonths,
-          rentAmount: String(rent),
-          depositAmount: String(deposit),
-          idDocumentUrl: null,
-          idVerificationStatus: 'pending',
-          contractUrl: null,
-          contractFileName: null,
-          contractVerified: false,
-          status: 'pending',
-          depositStatus: 'Pending',
-          hasExtraPerson: false,
-          oneTimeAdminFee: '90',
-          activeAddOns: [],
+          ageConfirmed: signUpAgeConfirmed,
+          privacyAccepted: signUpPrivacyAccepted,
         }),
       });
 
       if (!res.ok) {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         showToast(`Registration failed: ${err.error || 'Unknown error'}`, 'error');
         return;
       }
@@ -243,8 +237,10 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
       const created = await res.json();
       setRegisteredTenantId(created.id);
       setSignUpSuccess(true);
-    } catch (err) {
+    } catch {
       showToast('Network error. Please try again.', 'error');
+    } finally {
+      setIsSignUpSubmitting(false);
     }
   };
 
@@ -257,11 +253,11 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
     setSignUpPropertyLocation('Seven Rocks');
     setSignUpCheckIn(getDefaultCheckInDate());
     setSignUpCheckOut(getDefaultCheckOutDate());
+    setSignUpAgeConfirmed(false);
+    setSignUpPrivacyAccepted(false);
     setSignUpSuccess(false);
     setIsSigningUp(false);
   };
-
-  const activeResidents = tenants.filter(t => t.status === 'Checked-In');
 
   return (
     <div className="min-h-screen w-screen bg-brand-bg flex flex-col justify-between p-6 md:p-12 relative overflow-y-auto font-sans select-none">
@@ -410,12 +406,15 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                   <input
                     type="password"
                     required
-                    minLength={4}
-                    placeholder="Choose a password (min. 4 characters)"
+                    minLength={10}
+                    placeholder="Min. 10 chars (uppercase, lowercase & number)"
                     value={signUpPassword}
                     onChange={(e) => setSignUpPassword(e.target.value)}
                     className="w-full bg-brand-surface border border-brand-border rounded-xl py-2.5 px-3.5 text-xs font-semibold text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
                   />
+                  <p className="text-[10px] text-brand-stone">
+                    Must be at least 10 characters with uppercase, lowercase, and a number.
+                  </p>
                 </div>
 
                 {/* Property Type & Property Location Grid (Flexible / Non-required) */}
@@ -479,6 +478,48 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                     />
                   </div>
                 </div>
+                {/* Age & Privacy Acknowledgements (§ 4(4) DSG & Art. 13 GDPR) */}
+                <div className="space-y-2.5 pt-1 bg-brand-surface/70 border border-brand-border/80 rounded-xl p-3 text-[11px] text-brand-secondary">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={signUpAgeConfirmed}
+                      onChange={(e) => setSignUpAgeConfirmed(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-brand-border accent-brand-primary cursor-pointer"
+                    />
+                    <span className="leading-snug">
+                      I confirm that I am at least 14 years old and legally eligible to submit a residency inquiry under Austrian law.
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={signUpPrivacyAccepted}
+                      onChange={(e) => setSignUpPrivacyAccepted(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-brand-border accent-brand-primary cursor-pointer"
+                    />
+                    <span className="leading-snug">
+                      I acknowledge the{' '}
+                      <button
+                        type="button"
+                        onClick={() => setOpenTermsModal('gdpr')}
+                        className="font-bold text-brand-primary underline cursor-pointer"
+                      >
+                        Data Protection Notice
+                      </button>{' '}
+                      and{' '}
+                      <button
+                        type="button"
+                        onClick={() => setOpenTermsModal('terms')}
+                        className="font-bold text-brand-primary underline cursor-pointer"
+                      >
+                        Platform Terms of Use
+                      </button>
+                      .
+                    </span>
+                  </label>
+                </div>
               </div>
 
               <div className="flex gap-3 pt-2">
@@ -491,9 +532,10 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 bg-natural-orange hover:bg-[#E06C1B] text-white text-xs font-bold rounded-xl transition-all shadow-brand cursor-pointer text-center"
+                  disabled={isSignUpSubmitting}
+                  className="flex-1 py-3 bg-natural-orange hover:bg-[#E06C1B] disabled:opacity-60 text-white text-xs font-bold rounded-xl transition-all shadow-brand cursor-pointer text-center"
                 >
-                  Submit Application
+                  {isSignUpSubmitting ? 'Registering...' : 'Submit Application'}
                 </button>
               </div>
             </form>
@@ -790,16 +832,15 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
         </div>
       </div>
 
-      {/* Footer */}
-      <div className="max-w-7xl mx-auto w-full z-10 flex flex-col sm:flex-row items-center justify-between pt-8 border-t border-brand-border/60 text-[10px] text-brand-stone font-semibold uppercase tracking-wider gap-4">
-        <span>© 2026 Seven Rocks GmbH. All rights reserved.</span>
-        <div className="flex space-x-6">
+      {/* Footer & Quick Compliance Summaries */}
+      <div className="max-w-7xl mx-auto w-full z-10 pt-6 space-y-3">
+        <div className="flex flex-wrap justify-center sm:justify-end gap-x-5 gap-y-2 text-[10px] text-brand-stone font-semibold uppercase tracking-wider px-4 sm:px-6">
           <button 
             type="button" 
             onClick={() => setOpenTermsModal('gdpr')} 
             className="hover:text-brand-primary cursor-pointer hover:underline uppercase"
           >
-            GDPR Compliant
+            GDPR Summary
           </button>
           <button 
             type="button" 
@@ -813,9 +854,14 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
             onClick={() => setOpenTermsModal('security')} 
             className="hover:text-brand-primary cursor-pointer hover:underline uppercase"
           >
-            Security & Escrow locks
+            Security &amp; Escrow Controls
           </button>
         </div>
+        <LegalFooter
+          variant="light"
+          onOpenCookieNotice={() => setOpenTermsModal('cookies')}
+          className="bg-transparent border-brand-border/60"
+        />
       </div>
 
       {/* Compliance / Terms Modal Overlay */}
@@ -827,6 +873,7 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                 <Shield className="h-5 w-5 text-brand-primary" />
                 <h3 className="font-serif font-bold text-natural-dark-olive text-base">
                   {openTermsModal === 'gdpr' && 'GDPR Compliance & Data Security Statement'}
+                  {openTermsModal === 'cookies' && 'Cookie & Storage Notice (§ 165 Abs. 3 TKG 2021)'}
                   {openTermsModal === 'terms' && 'Platform Terms of Use'}
                   {openTermsModal === 'security' && 'Security Lockages & Escrow Protections'}
                 </h3>
@@ -870,8 +917,38 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                     </div>
                   </div>
                   <p className="text-[10px] text-brand-stone">
-                    For information inquiries or direct requests, contact our designated Data Protection Officer at privacy@sevenrocks.com.
+                    For privacy inquiries or GDPR requests, contact our {LEGAL_ENTITY.privacyContactLabel} at{' '}
+                    <a href={`mailto:${LEGAL_ENTITY.privacyEmail}`} className="underline text-brand-dark">
+                      {LEGAL_ENTITY.privacyEmail}
+                    </a>{' '}
+                    or read our full{' '}
+                    <Link href="/privacy" className="underline text-brand-dark">Privacy Notice</Link>{' '}
+                    / <Link href="/datenschutz" className="underline text-brand-dark">Datenschutz</Link>.
                   </p>
+                </>
+              )}
+
+              {openTermsModal === 'cookies' && (
+                <>
+                  <p>
+                    In accordance with § 165 Abs. 3 TKG 2021 and GDPR Art. 6(1), Seven Rocks uses <strong>strictly necessary storage only</strong> and does not load third-party tracking, analytics, advertising cookies, or external font/CSS CDNs.
+                  </p>
+                  <div className="space-y-3 bg-white p-4 rounded-xl border border-brand-border">
+                    <div className="flex items-start space-x-2">
+                      <CheckCircle2 className="h-4 w-4 text-brand-primary mt-0.5 shrink-0" />
+                      <div>
+                        <strong className="text-brand-dark block">seven_rocks_session (Strictly Necessary — HttpOnly Cookie)</strong>
+                        <span>Stores your cryptographically signed authentication token (`SameSite=Lax`, `Secure` in production, 7-day validity or deleted on logout) exclusively to keep your signed-in session active.</span>
+                      </div>
+                    </div>
+                    <div className="flex items-start space-x-2">
+                      <CheckCircle2 className="h-4 w-4 text-brand-primary mt-0.5 shrink-0" />
+                      <div>
+                        <strong className="text-brand-dark block">Zero Tracking or Non-Essential Client Storage</strong>
+                        <span>No analytics cookies, advertising pixels, browser profiling, or unnecessary `localStorage` PII tokens are stored on your device.</span>
+                      </div>
+                    </div>
+                  </div>
                 </>
               )}
 
@@ -929,8 +1006,8 @@ export default function LoginView({ tenants, onLogin, onSignUp, onUpdateTenant }
                     <div className="flex items-start space-x-2">
                       <CheckCircle2 className="h-4 w-4 text-brand-primary mt-0.5 shrink-0" />
                       <div>
-                        <strong className="text-brand-dark block">2FA Administrative Locks</strong>
-                        <span>Any changes to billing rates, pricing tiers, or inventory checklists must go through multi-person administrative approvals.</span>
+                        <strong className="text-brand-dark block">Role-Based Administrative Controls &amp; Audit Logging</strong>
+                        <span>Administrative pricing updates, contract edits, and resident PII access require authenticated staff/admin RBAC roles and are logged per &sect; 50 DSG.</span>
                       </div>
                     </div>
                   </div>

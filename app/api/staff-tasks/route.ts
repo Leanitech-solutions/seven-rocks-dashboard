@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { staffTasks, users } from '../../../server/schema';
 import { desc, eq, and } from 'drizzle-orm';
-import { cookies } from 'next/headers';
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
+import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
 
 export async function GET(req: Request) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { searchParams } = new URL(req.url);
     const assignedToId = searchParams.get('assignedToId');
     const status = searchParams.get('status');
@@ -15,30 +17,29 @@ export async function GET(req: Request) {
     if (assignedToId) conditions.push(eq(staffTasks.assignedToId, assignedToId));
     if (status) conditions.push(eq(staffTasks.status, status));
 
-    const tasks = conditions.length > 0 
+    const tasks = conditions.length > 0
       ? await db.select().from(staffTasks).where(and(...conditions)).orderBy(desc(staffTasks.createdAt))
       : await db.select().from(staffTasks).orderBy(desc(staffTasks.createdAt));
 
     return NextResponse.json(tasks);
   } catch (err: any) {
     console.error('Error fetching staff tasks:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
   try {
-    const cookieStore = await cookies();
-    const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await parseSessionCookie(sessionVal);
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
 
     const body = await req.json();
     if (!body.title || !body.title.trim()) {
       return NextResponse.json({ error: 'Task title is required' }, { status: 400 });
     }
 
-    const assignedByName = session?.name || 'Super Admin';
-    const assignedById = session?.id || null;
+    const assignedByName = auth.session.name || auth.session.email || 'Staff Admin';
+    const assignedById = auth.session.id || null;
 
     let assignedToName = body.assignedToName;
     let assignedToEmail = body.assignedToEmail;
@@ -60,8 +61,8 @@ export async function POST(req: Request) {
       assignedToId: body.assignedToId || null,
       assignedToName: assignedToName || null,
       assignedToEmail: assignedToEmail || null,
-      assignedById: assignedById,
-      assignedByName: assignedByName,
+      assignedById,
+      assignedByName,
       dueDate: body.dueDate || null,
       roomNumber: body.roomNumber || null,
       building: body.building || null,
@@ -71,6 +72,6 @@ export async function POST(req: Request) {
     return NextResponse.json(res[0]);
   } catch (err: any) {
     console.error('Error creating staff task:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

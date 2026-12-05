@@ -7,35 +7,44 @@ import { sendTenantOnboardingEmail } from '../../../lib/email';
 import crypto from 'crypto';
 import { sanitizeTenantPii, PII_WIPED_LABEL, isPiiOlderThan48Hours } from '../../../lib/pii';
 
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
-import { cookies } from 'next/headers';
+import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
+import { validatePasswordStrength } from '../../../lib/passwordPolicy';
+import { wipeIdentityAssetsOnly } from '../../../lib/erasure';
+import { getAppBaseUrl } from '../../../lib/appUrl';
 
 export async function GET() {
-  const cookieStore = await cookies();
-  const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await parseSessionCookie(sessionVal);
+  const auth = await requireRoles(STAFF_ROLES);
+  if (auth.error) return auth.error;
 
-  if (!session || (session.role !== 'admin' && session.role !== 'super_admin')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  // Auto-enforce 48h PII wipe in DB for any records older than 48h that have not been wiped yet
+  // Auto-enforce 48h PII wipe in DB and Cloudinary for any records older than 48h not wiped yet
   try {
     const expiredCutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    await db.update(tenants).set({
-      idDocumentUrl: PII_WIPED_LABEL,
-      idVerificationStatus: 'reviewed',
-      piiWipedAt: new Date(),
-    }).where(
-      and(
-        sql`${tenants.createdAt} <= ${expiredCutoff}`,
-        sql`${tenants.idDocumentUrl} IS NOT NULL`,
-        sql`${tenants.idDocumentUrl} != ${PII_WIPED_LABEL}`,
-        sql`${tenants.idDocumentUrl} != ''`
-      )
-    );
+    const expiredRows = await db
+      .select()
+      .from(tenants)
+      .where(
+        and(
+          sql`${tenants.createdAt} <= ${expiredCutoff}`,
+          sql`${tenants.idDocumentUrl} IS NOT NULL`,
+          sql`${tenants.idDocumentUrl} != ${PII_WIPED_LABEL}`,
+          sql`${tenants.idDocumentUrl} != ''`
+        )
+      );
+
+    for (const row of expiredRows) {
+      const { sanitizedAdditionalDocs } = await wipeIdentityAssetsOnly(row);
+      await db
+        .update(tenants)
+        .set({
+          idDocumentUrl: PII_WIPED_LABEL,
+          idVerificationStatus: 'reviewed',
+          additionalDocs: sanitizedAdditionalDocs,
+          piiWipedAt: row.piiWipedAt || new Date(),
+        })
+        .where(eq(tenants.id, row.id));
+    }
   } catch (err) {
-    console.error('Error auto-wiping expired tenant PII in DB:', err);
+    console.error('Error auto-wiping expired tenant PII:', err);
   }
 
   const allTenants = await db.select().from(tenants);
@@ -45,6 +54,9 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const data = await req.json();
 
     if (!data.email) {
@@ -61,8 +73,12 @@ export async function POST(req: Request) {
 
     data.email = cleanEmail;
 
-    // Hash password if provided manually
+    // Hash password if provided manually (enforce password policy for tenants)
     if (data.password) {
+      const passwordError = validatePasswordStrength(data.password);
+      if (passwordError) {
+        return NextResponse.json({ error: passwordError }, { status: 400 });
+      }
       data.passwordHash = await bcrypt.hash(data.password, 10);
       delete data.password;
     }
@@ -80,11 +96,7 @@ export async function POST(req: Request) {
     const res = await db.insert(tenants).values(data).returning();
     const createdTenant = res[0];
 
-    // Determine host origin for onboarding URL
-    const hostHeader = req.headers.get('host') || 'localhost:3000';
-    const protocol = req.headers.get('x-forwarded-proto') || 'http';
-    const origin = req.headers.get('origin') || `${protocol}://${hostHeader}`;
-    const onboardingUrl = `${origin}/onboard?token=${token}`;
+    const onboardingUrl = `${getAppBaseUrl(req)}/onboard?token=${token}`;
 
     // Send onboarding email — fail loudly if delivery fails
     const emailResult = await sendTenantOnboardingEmail({
@@ -108,7 +120,7 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error('Tenant creation error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 

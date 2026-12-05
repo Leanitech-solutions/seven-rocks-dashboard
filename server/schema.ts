@@ -191,6 +191,7 @@ export const notifications = pgTable("notifications", {
   sentAt: timestamp("sent_at").defaultNow(),
   readCount: integer("read_count").default(0),
   deliveredCount: integer("delivered_count").default(0),
+  readByTenantIds: json("read_by_tenant_ids").$type<string[]>().default([]),
 });
 
 export const activityLogs = pgTable("activity_logs", {

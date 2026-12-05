@@ -4,20 +4,34 @@ import { eq } from 'drizzle-orm';
 import { maintenanceTickets, tenants } from '../../../../server/schema';
 import { sendTicketUpdateEmail } from '../../../../lib/email';
 import { formatId } from '../../../../lib/formatId';
+import { getTenantForSession, isStaffRole, requireAuth } from '../../../../lib/apiAuth';
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     const raw = await req.text();
     const data = raw ? JSON.parse(raw) : {};
     
+    // Fetch previous state to detect status changes and verify ownership
+    const previousTicketRes = await db.select().from(maintenanceTickets).where(eq(maintenanceTickets.id, id));
+    if (previousTicketRes.length === 0) {
+      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+    }
+
+    if (!isStaffRole(auth.session.role)) {
+      const currentTenant = await getTenantForSession(auth.session);
+      if (!currentTenant || previousTicketRes[0].tenantId !== currentTenant.id) {
+        return NextResponse.json({ error: 'Forbidden: You do not have access to this ticket' }, { status: 403 });
+      }
+    }
+
     if ('assignedToId' in data && (!data.assignedToId || data.assignedToId === 'unassigned')) {
       data.assignedToId = null;
       if (!data.assignedToName) data.assignedToName = null;
     }
-    
-    // Fetch previous state to detect status changes
-    const previousTicketRes = await db.select().from(maintenanceTickets).where(eq(maintenanceTickets.id, id));
     
     const res = await db.update(maintenanceTickets).set(data).where(eq(maintenanceTickets.id, id)).returning();
     const updatedTicket = res[0];
@@ -54,7 +68,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json(updatedTicket);
   } catch (error: any) {
     console.error('Ticket update error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 

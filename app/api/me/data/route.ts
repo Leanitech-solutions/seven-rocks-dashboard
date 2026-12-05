@@ -13,6 +13,7 @@ import {
   contractExtensionRequests,
 } from '../../../../server/schema';
 import { eq, or, desc } from 'drizzle-orm';
+import { logDsgAccess } from '../../../../lib/dsgAudit';
 
 export async function GET() {
   try {
@@ -65,6 +66,14 @@ export async function GET() {
       db.select().from(contractExtensionRequests).where(eq(contractExtensionRequests.tenantId, tenantId)).orderBy(desc(contractExtensionRequests.requestDate)),
       db.select().from(addOnServices).orderBy(desc(addOnServices.createdAt)),
     ]);
+
+    await logDsgAccess({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: 'Resident Data Accessed (DSG § 50)',
+      resource: 'GET /api/me/data',
+      subjectId: tenantId,
+    });
 
     return NextResponse.json({
       addOnRequests: reqRows.map(r => ({
@@ -246,6 +255,7 @@ export async function GET() {
         sentAt: n.sentAt ? new Date(n.sentAt).toISOString() : '',
         readCount: n.readCount || 0,
         deliveredCount: n.deliveredCount || 0,
+        isRead: Array.isArray(n.readByTenantIds) && n.readByTenantIds.includes(tenantId),
       })),
       extensionRequests: extRows.map(e => ({
         id: e.id,
@@ -274,6 +284,6 @@ export async function GET() {
     });
   } catch (error: any) {
     console.error('Error fetching tenant data:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

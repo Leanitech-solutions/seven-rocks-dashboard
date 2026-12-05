@@ -4,6 +4,7 @@ import { tenants, users } from '../../../server/schema';
 import { eq } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 import { setAuthCookies } from '../../../lib/auth';
+import { validatePasswordStrength } from '../../../lib/passwordPolicy';
 
 export async function GET(req: Request) {
   try {
@@ -59,7 +60,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid or expired onboarding token.' }, { status: 404 });
   } catch (error: any) {
     console.error('Failed to verify onboarding token:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
@@ -71,8 +72,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Token and new password are required' }, { status: 400 });
     }
 
-    if (password.length < 6) {
-      return NextResponse.json({ error: 'Password must be at least 6 characters long' }, { status: 400 });
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      return NextResponse.json({ error: passwordError }, { status: 400 });
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
@@ -159,6 +161,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid or expired onboarding token' }, { status: 404 });
   } catch (error: any) {
     console.error('Failed to complete onboarding setup:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

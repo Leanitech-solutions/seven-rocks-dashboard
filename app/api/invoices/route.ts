@@ -4,6 +4,8 @@ import { invoices, tenants } from '../../../server/schema';
 import { eq } from 'drizzle-orm';
 import { sendInvoiceNotificationEmail } from '../../../lib/email';
 import { formatId } from '../../../lib/formatId';
+import { BILLING_ROLES, getTenantForSession, isStaffRole, requireAuth, requireRoles } from '../../../lib/apiAuth';
+import { getAppBaseUrl } from '../../../lib/appUrl';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isValidUUID(val: any): boolean {
@@ -12,7 +14,10 @@ function isValidUUID(val: any): boolean {
 
 export async function GET() {
   try {
-    const rows = await db
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
+    const baseQuery = db
       .select({
         id: invoices.id,
         tenantId: invoices.tenantId,
@@ -41,6 +46,17 @@ export async function GET() {
       })
       .from(invoices)
       .leftJoin(tenants, eq(invoices.tenantId, tenants.id));
+
+    let rows;
+    if (isStaffRole(auth.session.role)) {
+      rows = await baseQuery;
+    } else {
+      const currentTenant = await getTenantForSession(auth.session);
+      if (!currentTenant) {
+        return NextResponse.json([]);
+      }
+      rows = await baseQuery.where(eq(invoices.tenantId, currentTenant.id));
+    }
 
     // Enrich rows with human invoice number and fallback tenant details if stored in notes
     const enriched = rows.map(r => {
@@ -105,12 +121,15 @@ export async function GET() {
     return NextResponse.json(enriched);
   } catch (error: any) {
     console.error('Invoice fetch error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
   try {
+    const auth = await requireRoles(BILLING_ROLES);
+    if (auth.error) return auth.error;
+
     const data = await req.json();
 
     // 1. Identify human-readable invoice number if provided as non-UUID id or invoiceNumber
@@ -214,9 +233,7 @@ export async function POST(req: Request) {
         const tenantRes = await db.select().from(tenants).where(eq(tenants.id, newInvoice.tenantId));
         if (tenantRes.length > 0) {
           const tenant = tenantRes[0];
-          const hostHeader = req.headers.get('host') || 'localhost:3000';
-          const protocol = req.headers.get('x-forwarded-proto') || 'http';
-          const origin = req.headers.get('origin') || `${protocol}://${hostHeader}`;
+          const origin = getAppBaseUrl(req);
 
           const emailRes = await sendInvoiceNotificationEmail({
             toEmail: tenant.email,
@@ -257,7 +274,7 @@ export async function POST(req: Request) {
     return NextResponse.json(enrichedNewInvoice);
   } catch (error: any) {
     console.error('Invoice creation error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 

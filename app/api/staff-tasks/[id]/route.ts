@@ -2,9 +2,13 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
 import { staffTasks, users } from '../../../../server/schema';
 import { eq } from 'drizzle-orm';
+import { STAFF_ROLES, requireRoles } from '../../../../lib/apiAuth';
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     const body = await req.json();
 
@@ -56,17 +60,20 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json(res[0]);
   } catch (err: any) {
     console.error('Error updating staff task:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     await db.delete(staffTasks).where(eq(staffTasks.id, id));
     return NextResponse.json({ success: true });
   } catch (err: any) {
     console.error('Error deleting staff task:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

@@ -2811,6 +2811,10 @@ export default function TenantsView({
                 </span>
               </div>
 
+              <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-[10px] text-amber-950 font-medium leading-relaxed">
+                <strong>DSG &sect;&sect; 12&ndash;13 Handover Photo Notice:</strong> Photograph room condition &amp; fixtures only for deposit settlement; avoid capturing personal papers, IDs, or individuals. Images auto-purge 30&ndash;90 days post-checkout.
+              </div>
+
               {/* 1. Check-In & Check-Out Image Uploaders */}
               <div className="grid grid-cols-2 gap-4 text-xs pt-1">
                 {/* Check-In Photo Manager */}

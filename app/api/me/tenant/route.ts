@@ -5,6 +5,7 @@ import { db } from '../../../../server/db';
 import { tenants } from '../../../../server/schema';
 import { eq, or } from 'drizzle-orm';
 import { sanitizeTenantPii, PII_WIPED_LABEL } from '../../../../lib/pii';
+import { wipeIdentityAssetsOnly } from '../../../../lib/erasure';
 
 export async function GET() {
   try {
@@ -90,12 +91,14 @@ export async function GET() {
 
     const sanitizedTenant = sanitizeTenantPii(rawTenantObj);
 
-    // If PII is wiped (48h passed or reviewed) and DB still has raw idDocumentUrl, update DB
+    // If PII is wiped (48h passed or reviewed) and DB still has raw idDocumentUrl, destroy Cloudinary asset & update DB
     if (sanitizedTenant.isPiiWiped && t.idDocumentUrl && t.idDocumentUrl !== PII_WIPED_LABEL) {
       try {
+        const { sanitizedAdditionalDocs } = await wipeIdentityAssetsOnly(t);
         await db.update(tenants).set({
           idDocumentUrl: PII_WIPED_LABEL,
           idVerificationStatus: 'reviewed',
+          additionalDocs: sanitizedAdditionalDocs,
           piiWipedAt: t.piiWipedAt || new Date(),
         }).where(eq(tenants.id, t.id));
       } catch (e) {
@@ -108,6 +111,6 @@ export async function GET() {
     });
   } catch (error: any) {
     console.error('Error fetching tenant profile:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

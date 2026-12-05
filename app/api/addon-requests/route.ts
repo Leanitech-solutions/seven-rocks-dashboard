@@ -2,10 +2,14 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { addOnRequests, addOnServices, tenants } from '../../../server/schema';
 import { eq, desc } from 'drizzle-orm';
+import { getTenantForSession, isStaffRole, requireAuth } from '../../../lib/apiAuth';
 
 export async function GET() {
   try {
-    const data = await db
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
+    const baseQuery = db
       .select({
         id: addOnRequests.id,
         tenantId: addOnRequests.tenantId,
@@ -23,8 +27,16 @@ export async function GET() {
       })
       .from(addOnRequests)
       .leftJoin(tenants, eq(addOnRequests.tenantId, tenants.id))
-      .leftJoin(addOnServices, eq(addOnRequests.serviceId, addOnServices.id))
-      .orderBy(desc(addOnRequests.createdAt));
+      .leftJoin(addOnServices, eq(addOnRequests.serviceId, addOnServices.id));
+
+    let data;
+    if (isStaffRole(auth.session.role)) {
+      data = await baseQuery.orderBy(desc(addOnRequests.createdAt));
+    } else {
+      const currentTenant = await getTenantForSession(auth.session);
+      if (!currentTenant) return NextResponse.json([]);
+      data = await baseQuery.where(eq(addOnRequests.tenantId, currentTenant.id)).orderBy(desc(addOnRequests.createdAt));
+    }
       
     return NextResponse.json(data);
   } catch (error) {
@@ -35,9 +47,21 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const body = await req.json();
+    let tenantId = body.tenantId;
+    if (!isStaffRole(auth.session.role)) {
+      const currentTenant = await getTenantForSession(auth.session);
+      if (!currentTenant) {
+        return NextResponse.json({ error: 'Forbidden: Resident profile not found' }, { status: 403 });
+      }
+      tenantId = currentTenant.id;
+    }
+
     const res = await db.insert(addOnRequests).values({
-      tenantId: body.tenantId,
+      tenantId,
       serviceId: body.serviceId,
       status: 'Pending',
       paymentStatus: 'Unpaid',

@@ -1,6 +1,46 @@
 import { NextResponse } from 'next/server';
 import { v2 as cloudinary } from 'cloudinary';
 import path from 'path';
+import { eq } from 'drizzle-orm';
+import { db } from '../../../../server/db';
+import { invoices } from '../../../../server/schema';
+import { getTenantForSession, isStaffRole, requireAuth } from '../../../../lib/apiAuth';
+import { logDsgAccess } from '../../../../lib/dsgAudit';
+
+async function buildAuditedDocumentResponse(
+  buffer: Buffer,
+  filename: string,
+  mode: string,
+  audit: {
+    actorEmail: string;
+    actorRole: string;
+    publicId: string;
+    subjectId?: string;
+  }
+) {
+  const mimeType = getMimeType(filename, buffer);
+  const isSvg = mimeType === 'image/svg+xml';
+
+  await logDsgAccess({
+    actorEmail: audit.actorEmail,
+    actorRole: audit.actorRole,
+    action: 'Document Accessed (DSG § 50)',
+    resource: `file=${path.basename(audit.publicId)} (${isSvg ? 'attachment' : mode})`,
+    subjectId: audit.subjectId,
+  });
+
+  return new NextResponse(buffer, {
+    status: 200,
+    headers: {
+      'Content-Type': mimeType,
+      'Content-Disposition': `${isSvg ? 'attachment' : mode}; filename="${encodeURIComponent(filename)}"`,
+      'Content-Length': buffer.length.toString(),
+      'Cache-Control': 'private, no-store, max-age=0',
+      'X-Content-Type-Options': 'nosniff',
+      ...(isSvg ? { 'Content-Security-Policy': "default-src 'none'; sandbox;" } : {}),
+    },
+  });
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -76,6 +116,9 @@ function getMimeType(filename: string, buffer?: Buffer): string {
 
 export async function GET(req: Request) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { searchParams } = new URL(req.url);
     const rawPublicId = searchParams.get('publicId') || searchParams.get('id');
     const filename = searchParams.get('name') || 'document.pdf';
@@ -86,6 +129,42 @@ export async function GET(req: Request) {
     }
 
     const publicId = extractPublicId(rawPublicId);
+    if (publicId.includes('..')) {
+      return NextResponse.json({ error: 'Invalid document identifier' }, { status: 400 });
+    }
+
+    let subjectId: string | undefined;
+    if (!isStaffRole(auth.session.role)) {
+      const currentTenant = await getTenantForSession(auth.session);
+      if (!currentTenant) {
+        return NextResponse.json({ error: 'Forbidden: Resident profile not found' }, { status: 403 });
+      }
+      subjectId = currentTenant.id;
+
+      const tenantInvoices = await db
+        .select({ notes: invoices.notes, description: invoices.description })
+        .from(invoices)
+        .where(eq(invoices.tenantId, currentTenant.id));
+
+      const ownedHaystack = [
+        currentTenant.contractUrl || '',
+        currentTenant.idDocumentUrl || '',
+        JSON.stringify(currentTenant.additionalDocs || []),
+        JSON.stringify(currentTenant.checkInImages || []),
+        JSON.stringify(currentTenant.checkOutImages || []),
+        JSON.stringify(tenantInvoices),
+      ].join(' ');
+
+      const encodedId = encodeURIComponent(publicId);
+      const isOwned =
+        ownedHaystack.includes(publicId) ||
+        ownedHaystack.includes(encodedId) ||
+        ownedHaystack.includes(rawPublicId);
+
+      if (!isOwned) {
+        return NextResponse.json({ error: 'Forbidden: You do not have access to this document' }, { status: 403 });
+      }
+    }
 
     // Generate an authenticated download URL with Cloudinary secret
     // This allows secure streaming even when direct CDN delivery is restricted (e.g. Free-tier PDF restrictions)
@@ -112,37 +191,24 @@ export async function GET(req: Request) {
         );
       }
       const buffer = Buffer.from(await imageRes.arrayBuffer());
-      const mimeType = getMimeType(filename, buffer);
-
-      return new NextResponse(buffer, {
-        status: 200,
-        headers: {
-          'Content-Type': mimeType,
-          'Content-Disposition': `${mode}; filename="${encodeURIComponent(filename)}"`,
-          'Content-Length': buffer.length.toString(),
-          'Cache-Control': 'public, max-age=3600',
-        },
+      return buildAuditedDocumentResponse(buffer, filename, mode, {
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        publicId,
+        subjectId,
       });
     }
 
     const arrayBuffer = await upstreamRes.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
-    const mimeType = getMimeType(filename, buffer);
-
-    return new NextResponse(buffer, {
-      status: 200,
-      headers: {
-        'Content-Type': mimeType,
-        'Content-Disposition': `${mode}; filename="${encodeURIComponent(filename)}"`,
-        'Content-Length': buffer.length.toString(),
-        'Cache-Control': 'public, max-age=3600',
-      },
+    return buildAuditedDocumentResponse(buffer, filename, mode, {
+      actorEmail: auth.session.email,
+      actorRole: auth.session.role,
+      publicId,
+      subjectId,
     });
   } catch (error: any) {
     console.error('Document stream error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to stream document' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

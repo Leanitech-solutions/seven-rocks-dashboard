@@ -1,42 +1,55 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
 import { eq } from 'drizzle-orm';
-import { 
-  tenants, 
-  invoices, 
-  maintenanceTickets, 
-  housekeepingRequests, 
-  addOnRequests, 
-  contractExtensionRequests, 
-  inspections 
-} from '../../../../server/schema';
-
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../../lib/auth';
-import { cookies } from 'next/headers';
+import { tenants } from '../../../../server/schema';
+import { STAFF_ROLES, requireRoles } from '../../../../lib/apiAuth';
 import { PII_WIPED_LABEL } from '../../../../lib/pii';
+import { deleteTenantForStaff, wipeIdentityAssetsOnly } from '../../../../lib/erasure';
 
 const isUUID = (str: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
-async function checkAdmin(req: Request) {
-  const cookieStore = await cookies();
-  const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await parseSessionCookie(sessionVal);
-  if (!session || (session.role !== 'admin' && session.role !== 'super_admin')) {
-    return false;
+async function findExistingTenant(id: string, email?: string | null) {
+  if (isUUID(id)) {
+    const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1);
+    if (rows.length > 0) return rows[0];
   }
-  return true;
+  const emailCandidate = email?.trim().toLowerCase() || (!isUUID(id) && id.includes('@') ? id.trim().toLowerCase() : '');
+  if (emailCandidate) {
+    const rows = await db.select().from(tenants).where(eq(tenants.email, emailCandidate)).limit(1);
+    if (rows.length > 0) return rows[0];
+  }
+  return null;
 }
 
 async function handleSaveTenant(id: string, data: any) {
   delete data.id;
   data.propertyLocation = 'Seven Rocks';
 
-  // Enforce PII Reviewed & Wiped logic
-  if (data.idDocumentVerified === true || data.idVerificationStatus === 'reviewed' || data.idVerificationStatus === 'verified' || data.piiReviewed === true) {
+  const existingTenant = await findExistingTenant(id, data.email);
+
+  // Enforce PII Reviewed & Wiped logic (including Cloudinary blob destruction)
+  const shouldWipeIdentity =
+    data.idDocumentVerified === true ||
+    data.idVerificationStatus === 'reviewed' ||
+    data.idVerificationStatus === 'verified' ||
+    data.piiReviewed === true;
+
+  if (shouldWipeIdentity) {
     data.idVerificationStatus = 'reviewed';
     if (!data.piiReviewedAt) data.piiReviewedAt = new Date();
     if (!data.piiWipedAt) data.piiWipedAt = new Date();
+
+    if (existingTenant) {
+      const { sanitizedAdditionalDocs } = await wipeIdentityAssetsOnly({
+        ...existingTenant,
+        additionalDocs: data.additionalDocs ?? existingTenant.additionalDocs,
+      });
+      data.additionalDocs = sanitizedAdditionalDocs;
+    } else if (data.idDocumentUrl) {
+      await wipeIdentityAssetsOnly(data);
+    }
+
     data.idDocumentUrl = PII_WIPED_LABEL;
   }
 
@@ -53,7 +66,6 @@ async function handleSaveTenant(id: string, data: any) {
 
   let updated: any[] = [];
 
-  // 1. Try updating by valid UUID
   if (isUUID(id)) {
     updated = await db
       .update(tenants)
@@ -62,7 +74,6 @@ async function handleSaveTenant(id: string, data: any) {
       .returning();
   }
 
-  // 2. If not matched by UUID, match by email
   if (updated.length === 0 && data.email) {
     const cleanEmail = data.email.trim().toLowerCase();
     updated = await db
@@ -72,7 +83,6 @@ async function handleSaveTenant(id: string, data: any) {
       .returning();
   }
 
-  // 3. If tenant record does not exist in Postgres yet, insert it!
   if (updated.length === 0) {
     if (!data.fullName && data.name) {
       data.fullName = data.name;
@@ -94,50 +104,47 @@ async function handleSaveTenant(id: string, data: any) {
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    if (!(await checkAdmin(req))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
     const { id } = await params;
     const data = await req.json();
     const result = await handleSaveTenant(id, data);
     return NextResponse.json(result);
   } catch (error: any) {
     console.error('Failed to update tenant:', error);
-    return NextResponse.json({ error: error.message || 'Failed to update tenant' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    if (!(await checkAdmin(req))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
     const { id } = await params;
     const data = await req.json();
     const result = await handleSaveTenant(id, data);
     return NextResponse.json(result);
   } catch (error: any) {
     console.error('Failed to update tenant:', error);
-    return NextResponse.json({ error: error.message || 'Failed to update tenant' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
-export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    if (!(await checkAdmin(req))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await requireRoles(['super_admin', 'admin', 'operations']);
+    if (auth.error) return auth.error;
     const { id } = await params;
-    if (isUUID(id)) {
-      // Explicit cascading deletion for child records
-      await db.delete(invoices).where(eq(invoices.tenantId, id)).catch(() => {});
-      await db.delete(maintenanceTickets).where(eq(maintenanceTickets.tenantId, id)).catch(() => {});
-      await db.delete(housekeepingRequests).where(eq(housekeepingRequests.tenantId, id)).catch(() => {});
-      await db.delete(addOnRequests).where(eq(addOnRequests.tenantId, id)).catch(() => {});
-      await db.delete(contractExtensionRequests).where(eq(contractExtensionRequests.tenantId, id)).catch(() => {});
-      await db.delete(inspections).where(eq(inspections.tenantId, id)).catch(() => {});
 
-      await db.delete(tenants).where(eq(tenants.id, id));
-    } else {
-      await db.delete(tenants).where(eq(tenants.email, id.toLowerCase()));
+    const existing = await findExistingTenant(id);
+    if (!existing) {
+      return NextResponse.json({ error: 'Tenant record not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true });
+
+    const { assetsDestroyed } = await deleteTenantForStaff(existing, auth.session.email || 'Staff');
+    return NextResponse.json({ success: true, assetsDestroyed });
   } catch (error: any) {
     console.error('Delete tenant error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

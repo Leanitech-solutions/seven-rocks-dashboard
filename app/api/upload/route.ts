@@ -1,8 +1,65 @@
 import { NextResponse } from 'next/server';
 import path from 'path';
 import { v2 as cloudinary } from 'cloudinary';
+import { requireAuth } from '../../../lib/apiAuth';
 
 export const dynamic = 'force-dynamic';
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+const ALLOWED_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.doc', '.docx']);
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/svg+xml',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+function validateSvgContent(buffer: Buffer): string | null {
+  const svgText = buffer.toString('utf8');
+  if (!/<svg[\s>]/i.test(svgText)) {
+    return 'Invalid SVG file: missing <svg> root element.';
+  }
+  const dangerousPatterns = [
+    /<script[\s>]/i,
+    /<\/script>/i,
+    /\son[a-z]+\s*=/i,
+    /javascript\s*:/i,
+    /vbscript\s*:/i,
+    /data\s*:\s*text\/html/i,
+    /<foreignobject[\s>]/i,
+    /<iframe[\s>]/i,
+    /<object[\s>]/i,
+    /<embed[\s>]/i,
+    /<applet[\s>]/i,
+  ];
+  if (dangerousPatterns.some((re) => re.test(svgText))) {
+    return 'SVG rejected: active scripts, event handlers, or embedded HTML/XSS payloads are not permitted.';
+  }
+  return null;
+}
+
+function validateFileUpload(filename: string, mimeType: string, buffer: Buffer): string | null {
+  const sizeBytes = buffer.length;
+  if (sizeBytes <= 0) return 'Empty file cannot be uploaded';
+  if (sizeBytes > MAX_UPLOAD_BYTES) return 'File exceeds maximum allowed size of 25 MB';
+
+  const ext = path.extname(filename).toLowerCase();
+  if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
+    return `Unsupported file extension "${ext || 'none'}". Allowed: PDF, PNG, JPG, JPEG, WEBP, SVG, DOC, DOCX.`;
+  }
+  const normalizedMime = mimeType.toLowerCase().split(';')[0].trim();
+  if (normalizedMime && normalizedMime !== 'application/octet-stream' && !ALLOWED_MIME_TYPES.has(normalizedMime)) {
+    return `Unsupported file MIME type "${normalizedMime}".`;
+  }
+  if (ext === '.svg' || normalizedMime === 'image/svg+xml') {
+    return validateSvgContent(buffer);
+  }
+  return null;
+}
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -74,6 +131,9 @@ function buildResponse(
 
 export async function POST(req: Request) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const contentType = req.headers.get('content-type') || '';
 
     // 1. multipart/form-data
@@ -96,6 +156,11 @@ export async function POST(req: Request) {
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
       const mimeType = file.type || 'application/octet-stream';
+
+      const validationError = validateFileUpload(file.name, mimeType, buffer);
+      if (validationError) {
+        return NextResponse.json({ error: validationError }, { status: 400 });
+      }
 
       const { secureUrl, publicId } = await uploadToCloudinary(buffer, file.name, mimeType, folder);
       const responseData = buildResponse(file.name, mimeType, file.size, publicId, secureUrl);
@@ -125,6 +190,11 @@ export async function POST(req: Request) {
       const buffer = Buffer.from(base64Data, 'base64');
 
       const originalName = filename || 'document.pdf';
+      const validationError = validateFileUpload(originalName, mimeType, buffer);
+      if (validationError) {
+        return NextResponse.json({ error: validationError }, { status: 400 });
+      }
+
       const { secureUrl, publicId } = await uploadToCloudinary(buffer, originalName, mimeType, folder);
       const responseData = buildResponse(originalName, mimeType, buffer.length, publicId, secureUrl);
 
@@ -137,6 +207,6 @@ export async function POST(req: Request) {
     );
   } catch (error: any) {
     console.error('File upload failed:', error);
-    return NextResponse.json({ error: error.message || 'Failed to upload file' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

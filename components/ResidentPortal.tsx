@@ -63,6 +63,7 @@ import {
   PolicyFAQ
 } from '../types';
 import { SevenRocksLogo } from './SevenRocksLogo';
+import { LegalFooter } from './LegalFooter';
 import { FEATURES } from '../lib/features';
 
 interface ResidentPortalProps {
@@ -115,14 +116,42 @@ export default function ResidentPortal({
   const [activeTab, setActiveTab] = useState<'overview' | 'addons' | 'housekeeping' | 'invoices' | 'billing' | 'support' | 'policies'>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // --- Login Alert Notification state ---
+  // --- Login Alert Notification state (persisted in Postgres, zero localStorage) ---
   const [loginAlertNotification, setLoginAlertNotification] = useState<Notification | null>(null);
+  const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState<string[]>([]);
 
   // --- Terms & Policies state ---
   const [showPoliciesModal, setShowPoliciesModal] = useState(false);
   const [policySearch, setPolicySearch] = useState('');
   const [activePolicyCategory, setActivePolicyCategory] = useState<'all' | 'house_rules' | 'billing' | 'checkin_checkout' | 'legal'>('all');
   const [expandedPolicyId, setExpandedPolicyId] = useState<string | null>(null);
+  const [isExportingData, setIsExportingData] = useState(false);
+
+  const handleDownloadPersonalData = async () => {
+    try {
+      setIsExportingData(true);
+      const res = await fetch('/api/me/export', { method: 'GET' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Could not export personal data.', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `seven-rocks-personal-data-${tenant.id}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      showToast('Personal data export downloaded (GDPR Art. 15/20).', 'success');
+    } catch {
+      showToast('Network error while exporting personal data.', 'error');
+    } finally {
+      setIsExportingData(false);
+    }
+  };
 
   // Success alert states
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -569,33 +598,26 @@ export default function ResidentPortal({
     return false;
   });
 
-  // Trigger alert message modal on login if there's a new matching notification
+  // Trigger alert message modal on login if there's an unread matching notification
   useEffect(() => {
     if (matchingNotifications.length > 0) {
-      try {
-        const readIds: string[] = JSON.parse(localStorage.getItem(`seven_rocks_read_notifs_${tenant.id}`) || '[]');
-        // Find the latest matching notification that hasn't been read/seen yet
-        const unread = matchingNotifications.find(n => !readIds.includes(n.id));
-        if (unread) {
-          setLoginAlertNotification(unread);
-        }
-      } catch (e) {
-        console.error("Failed to parse read notifications from localStorage", e);
+      const unread = matchingNotifications.find(
+        n => !n.isRead && !acknowledgedAlertIds.includes(n.id)
+      );
+      if (unread) {
+        setLoginAlertNotification(unread);
       }
     }
-  }, [tenant.id, matchingNotifications.length]);
+  }, [matchingNotifications, acknowledgedAlertIds]);
 
   const handleAcknowledgeNotification = (id: string) => {
-    try {
-      const readIds: string[] = JSON.parse(localStorage.getItem(`seven_rocks_read_notifs_${tenant.id}`) || '[]');
-      if (!readIds.includes(id)) {
-        readIds.push(id);
-        localStorage.setItem(`seven_rocks_read_notifs_${tenant.id}`, JSON.stringify(readIds));
-      }
-    } catch (e) {
-      console.error("Failed to write read notifications to localStorage", e);
-    }
+    setAcknowledgedAlertIds(prev => (prev.includes(id) ? prev : [...prev, id]));
     setLoginAlertNotification(null);
+    fetch('/api/me/notifications/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notificationId: id }),
+    }).catch(() => {});
   };
 
   const pendingInvoices = tenantInvoices.filter(i => i.status !== 'Paid');
@@ -991,13 +1013,24 @@ export default function ResidentPortal({
                     <p className="text-[10px] text-brand-secondary font-semibold">Review House Rules, Escrow Security policies, and community guidelines.</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPoliciesModal(true)}
-                  className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-xl transition-all cursor-pointer shadow-brand self-start sm:self-auto shrink-0"
-                >
-                  Inspect Terms & Policies
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPersonalData}
+                    disabled={isExportingData}
+                    className="px-4 py-2 bg-white hover:bg-brand-surface text-brand-dark border border-brand-border text-[11px] font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-brand-primary" />
+                    <span>{isExportingData ? 'Exporting...' : 'Download My Data (GDPR Art. 15/20)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPoliciesModal(true)}
+                    className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-xl transition-all cursor-pointer shadow-brand"
+                  >
+                    Inspect Terms & Policies
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1045,10 +1078,22 @@ export default function ResidentPortal({
                 
                 {/* Leasehold Contract info */}
                 <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs">
-                  <h4 className="font-bold text-brand-dark text-sm font-serif italic mb-4 border-b border-brand-border pb-3 flex items-center gap-2">
-                    <Building2 className="h-4.5 w-4.5 text-brand-primary" />
-                    Resident Lease Details
-                  </h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-brand-border pb-3">
+                    <h4 className="font-bold text-brand-dark text-sm font-serif italic flex items-center gap-2">
+                      <Building2 className="h-4.5 w-4.5 text-brand-primary" />
+                      Resident Lease Details
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={handleDownloadPersonalData}
+                      disabled={isExportingData}
+                      data-testid="gdpr-export-btn"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand-border bg-brand-surface hover:bg-white text-[11px] font-bold text-brand-dark transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5 text-brand-primary" />
+                      <span>{isExportingData ? 'Exporting JSON...' : 'Download My Data (GDPR Art. 15/20)'}</span>
+                    </button>
+                  </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
                     <div className="bg-brand-surface p-3.5 rounded-xl border border-brand-border/60">
@@ -2002,6 +2047,9 @@ export default function ResidentPortal({
 
                     <div className="space-y-1">
                       <label className="block font-bold text-brand-stone">Cleaning Instructions / Notes</label>
+                      <p className="text-[10px] text-amber-800 bg-amber-50/90 border border-amber-200/80 rounded-lg px-2.5 py-1.5 leading-snug">
+                        <strong>Privacy Reminder (Art. 9 GDPR):</strong> Please do not enter health, medical, allergy, or other special-category personal data in free-text fields.
+                      </p>
                       <textarea
                         rows={3}
                         placeholder="e.g. Please vacuum carpet thoroughly, wash bath linens..."
@@ -2355,6 +2403,9 @@ export default function ResidentPortal({
 
                     <div className="space-y-1">
                       <label className="block font-bold text-brand-stone">Issue Description</label>
+                      <p className="text-[10px] text-amber-800 bg-amber-50/90 border border-amber-200/80 rounded-lg px-2.5 py-1.5 leading-snug">
+                        <strong>Privacy Reminder (Art. 9 GDPR):</strong> Please do not enter health, medical, allergy, or other special-category personal data in ticket descriptions.
+                      </p>
                       <textarea
                         rows={4}
                         required
@@ -2454,14 +2505,25 @@ export default function ResidentPortal({
               
               <div className="relative bg-brand-surface text-brand-dark p-6 rounded-3xl border border-brand-stone/60 space-y-2 overflow-hidden">
                 <div className="absolute top-[-50%] right-[-10%] w-[300px] h-[300px] rounded-full bg-brand-primary/5 blur-3xl pointer-events-none" />
-                <div className="z-10 relative space-y-1.5">
-                  <span className="text-[10px] bg-brand-bg text-natural-dark-olive border border-brand-stone/30 font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider inline-block">
-                    Official Guidelines & Contracts
-                  </span>
-                  <h3 className="text-xl font-serif font-bold text-natural-dark-olive">Seven Rocks GmbH Terms & Policies</h3>
-                  <p className="text-xs text-brand-secondary font-medium max-w-2xl leading-relaxed">
-                    Review the community code of conduct, security deposit rules, and operational procedures that ensure a safe, clean, and collaborative premium environment.
-                  </p>
+                <div className="z-10 relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] bg-brand-bg text-natural-dark-olive border border-brand-stone/30 font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider inline-block">
+                      Official Guidelines & Contracts
+                    </span>
+                    <h3 className="text-xl font-serif font-bold text-natural-dark-olive">Seven Rocks GmbH Terms & Policies</h3>
+                    <p className="text-xs text-brand-secondary font-medium max-w-2xl leading-relaxed">
+                      Review the community code of conduct, security deposit rules, and operational procedures that ensure a safe, clean, and collaborative premium environment.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPersonalData}
+                    disabled={isExportingData}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-brand-border bg-white hover:bg-brand-bg text-xs font-bold text-brand-dark transition-colors cursor-pointer shrink-0 self-start sm:self-center disabled:opacity-50 shadow-xs"
+                  >
+                    <Download className="h-4 w-4 text-brand-primary" />
+                    <span>{isExportingData ? 'Exporting JSON...' : 'Download My Data (GDPR Art. 15/20)'}</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -2597,6 +2659,7 @@ export default function ResidentPortal({
       </>
     )}
 
+      <LegalFooter variant="compact" className="mt-10 rounded-2xl border" />
       </main>
 
       {/* --- OFFICIAL INVOICE VIEW & PRINT MODAL --- */}

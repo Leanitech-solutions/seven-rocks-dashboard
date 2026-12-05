@@ -1,4 +1,15 @@
 import nodemailer from 'nodemailer';
+import { LEGAL_ENTITY } from './legalEntity';
+
+function buildEmailFooterHtml(extraLine?: string): string {
+  const year = new Date().getFullYear();
+  return `
+          <div class="footer">
+            &copy; ${year} ${LEGAL_ENTITY.legalName}. All rights reserved.<br>
+            ${LEGAL_ENTITY.fullAddress} &bull; UID: ${LEGAL_ENTITY.uidNr}<br>
+            Privacy Contact: ${LEGAL_ENTITY.privacyEmail}${extraLine ? `<br>${extraLine}` : ''}
+          </div>`;
+}
 
 export interface SendEmailOptions {
   to: string | string[];
@@ -221,16 +232,13 @@ export async function sendTenantOnboardingEmail({
             <em>Note: This invitation link is valid for 7 days. If you experience any issues, please contact your building administration team.</em>
           </p>
 
-          <div class="footer">
-            &copy; ${new Date().getFullYear()} Seven Rocks Property Management. All rights reserved.<br>
-            Seven Rocks GmbH • Vienna & Berlin
-          </div>
+          ${buildEmailFooterHtml()}
         </div>
       </body>
     </html>
   `;
 
-  const textContent = `Welcome ${tenantName},\n\nYour resident profile has been created at Seven Rocks GmbH.\n\nPlease complete your account setup and choose your password by visiting the following link:\n\n${onboardingUrl}\n\nThis onboarding link is valid for 7 days.\n\n— Seven Rocks GmbH Team`;
+  const textContent = `Welcome ${tenantName},\n\nYour resident profile has been created at ${LEGAL_ENTITY.legalName} (${LEGAL_ENTITY.fullAddress}).\n\nPlease complete your account setup and choose your password by visiting the following link:\n\n${onboardingUrl}\n\nThis onboarding link is valid for 7 days.\n\n— ${LEGAL_ENTITY.legalName} Team`;
 
   return sendEmail({
     to: toEmail,
@@ -286,9 +294,7 @@ export async function sendInvoiceNotificationEmail({
             <a href="${portalUrl}" class="btn" target="_blank">View Invoice in Resident Portal</a>
           </div>
           ` : ''}
-          <div class="footer">
-            &copy; ${new Date().getFullYear()} Seven Rocks Property Management.
-          </div>
+          ${buildEmailFooterHtml()}
         </div>
       </body>
     </html>
@@ -370,9 +376,7 @@ export async function sendTicketUpdateEmail({
             <a href="${portalUrl}" class="btn" target="_blank">View Ticket in Resident Portal</a>
           </div>
           ` : ''}
-          <div class="footer">
-            &copy; ${new Date().getFullYear()} Seven Rocks Property Management.
-          </div>
+          ${buildEmailFooterHtml()}
         </div>
       </body>
     </html>
@@ -440,16 +444,13 @@ export async function sendPasswordResetEmail({
             </ul>
           </div>
 
-          <div class="footer">
-            &copy; ${new Date().getFullYear()} Seven Rocks Property Management. All rights reserved.<br>
-            Seven Rocks GmbH • Vienna & Berlin
-          </div>
+          ${buildEmailFooterHtml()}
         </div>
       </body>
     </html>
   `;
 
-  const textContent = `Hello ${userName || 'Resident'},\n\nWe received a request to reset your Seven Rocks account password (${toEmail}).\n\nPlease visit the link below to set a new password:\n\n${resetUrl}\n\nThis link is valid for 1 hour. If you did not request this, you can safely ignore this email.\n\n— Seven Rocks GmbH Team`;
+  const textContent = `Hello ${userName || 'Resident'},\n\nWe received a request to reset your Seven Rocks account password (${toEmail}).\n\nPlease visit the link below to set a new password:\n\n${resetUrl}\n\nThis link is valid for 1 hour. If you did not request this, you can safely ignore this email.\n\n— ${LEGAL_ENTITY.legalName} (${LEGAL_ENTITY.fullAddress})`;
 
   return sendEmail({
     to: toEmail,
@@ -530,9 +531,10 @@ export async function sendPostCheckoutRetentionEmail({
 
           <div class="policy-box">
             <strong>Privacy & Data Minimization Governance:</strong>
-            <p style="margin: 6px 0;">Under our data retention policy, all financial records, invoices, identification documents (ID/Passport), and residency history will be permanently deleted on the <strong>30th day</strong> after check-out (<strong>${purgeDate30}</strong>).</p>
-            <p style="margin: 6px 0;"><strong>Need records for tax or accounting?</strong> You can extend your data retention window up to <strong>90 days</strong> (until <strong>${purgeDate90}</strong>). Alternatively, you can opt to have your data removed immediately.</p>
-            <p style="margin: 6px 0;">On the 90th day, any remaining data will be automatically and permanently removed from our active tenant directory via our Time-To-Live (TTL) deletion policy.</p>
+            <p style="margin: 6px 0;">Under our data retention policy, all personal identification documents (ID/Passport), uploaded contracts, handover photos, credentials, and operational residency logs are scheduled for permanent erasure and anonymization on the <strong>30th day</strong> after check-out (<strong>${purgeDate30}</strong>).</p>
+            <p style="margin: 6px 0;"><strong>Statutory Accounting Note (BAO § 132):</strong> Financial ledger invoices must be retained for 7 years under Austrian commercial and tax retention law and are excluded from early operational deletion.</p>
+            <p style="margin: 6px 0;"><strong>Need operational stay records longer?</strong> You can extend your operational retention window up to <strong>90 days</strong> (until <strong>${purgeDate90}</strong>), or request immediate operational erasure.</p>
+            <p style="margin: 6px 0;">On the 90th day, all remaining operational personal data and uploaded files are automatically and permanently erased via our Time-To-Live (TTL) policy.</p>
           </div>
 
           <div class="btn-container">
@@ -547,16 +549,13 @@ export async function sendPostCheckoutRetentionEmail({
             <a href="${retentionUrl}" style="color: #059669; word-break: break-all;">${retentionUrl}</a>
           </p>
 
-          <div class="footer">
-            &copy; ${new Date().getFullYear()} Seven Rocks Property Management. All rights reserved.<br>
-            Seven Rocks GmbH • Vienna & Berlin • Data Governance & GDPR Minimization
-          </div>
+          ${buildEmailFooterHtml('Data Governance &amp; GDPR / BAO § 132 Compliance')}
         </div>
       </body>
     </html>
   `;
 
-  const textContent = `Dear ${tenantName},\n\nThank you for staying at Seven Rocks. Your check-out on ${checkoutDate} has been confirmed.\n\nData Retention Notice:\nUnder our privacy policy, your personal, financial, and ID records will be removed on the 30th day after check-out (${purgeDate30}).\n\nYou can extend retention up to 90 days (until ${purgeDate90}) for tax/accounting records, or opt to delete immediately:\n\n- Extend to 90 Days: ${extendUrl}\n- Manage Preferences: ${retentionUrl}\n- Delete Immediately: ${deleteUrl}\n\nAny data not removed will be deleted automatically on the 90th day via TTL.\n\n— Seven Rocks GmbH`;
+  const textContent = `Dear ${tenantName},\n\nThank you for staying at ${LEGAL_ENTITY.legalName}. Your check-out on ${checkoutDate} has been confirmed.\n\nData Retention Notice:\nUnder our privacy policy, your operational stay data, ID/passport scans, uploaded contracts, handover photos, and credentials are scheduled for permanent erasure and anonymization on the 30th day after check-out (${purgeDate30}).\n\nStatutory Accounting Note (BAO § 132):\nAccounting invoices must be preserved for 7 years under Austrian fiscal law (BAO § 132) and are excluded from early operational deletion.\n\nYou can extend operational stay-record retention up to 90 days (until ${purgeDate90}), or request immediate operational erasure:\n\n- Extend Operational Retention to 90 Days: ${extendUrl}\n- Manage Preferences: ${retentionUrl}\n- Delete Operational Records Immediately: ${deleteUrl}\n\nRemaining operational personal data is automatically erased via TTL on the 90th day.\n\n— ${LEGAL_ENTITY.legalName} (${LEGAL_ENTITY.fullAddress})`;
 
   return sendEmail({
     to: toEmail,

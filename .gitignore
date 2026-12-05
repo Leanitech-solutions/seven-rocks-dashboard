@@ -6,6 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+*creds*
+cookies.txt
 .next 
 
 .vercel

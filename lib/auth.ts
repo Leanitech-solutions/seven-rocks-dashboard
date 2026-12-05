@@ -129,12 +129,12 @@ export async function parseSessionCookie(cookieValue?: string | null): Promise<A
   return await verifyJWT(cookieValue);
 }
 
-/** Attaches signed JWT session cookie & client user info cookie to a NextResponse */
+/** Attaches HttpOnly signed JWT session cookie to a NextResponse (no client-readable PII cookie) */
 export async function setAuthCookies(res: NextResponse, session: AuthSession) {
   const jwtToken = await signJWT(session);
   const maxAge = 60 * 60 * 24 * 7; // 7 days
 
-  // 1. HttpOnly JWT Cookie (Protected against XSS & tampering)
+  // Strictly necessary HttpOnly JWT Session Cookie
   res.cookies.set(SESSION_COOKIE_NAME, jwtToken, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
@@ -143,21 +143,11 @@ export async function setAuthCookies(res: NextResponse, session: AuthSession) {
     maxAge,
   });
 
-  // 2. Client-accessible User Info Cookie (for UI display)
-  const clientUserInfo = JSON.stringify({
-    id: session.id,
-    email: session.email,
-    name: session.name,
-    role: session.role,
-    department: session.department || [],
-  });
-
-  res.cookies.set(USER_COOKIE_NAME, clientUserInfo, {
+  // Clear any legacy client-readable user info cookie if still present
+  res.cookies.set(USER_COOKIE_NAME, '', {
     httpOnly: false,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
     path: '/',
-    maxAge,
+    expires: new Date(0),
   });
 
   return res;

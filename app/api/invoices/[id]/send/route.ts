@@ -4,20 +4,16 @@ import { invoices, tenants, activityLogs } from '../../../../../server/schema';
 import { eq, or, ilike } from 'drizzle-orm';
 import { sendInvoiceNotificationEmail } from '../../../../../lib/email';
 import { formatId } from '../../../../../lib/formatId';
-import { cookies } from 'next/headers';
-import { SESSION_COOKIE_NAME, parseSessionCookie } from '../../../../../lib/auth';
+import { STAFF_ROLES, requireRoles } from '../../../../../lib/apiAuth';
+import { getAppBaseUrl } from '../../../../../lib/appUrl';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const cookieStore = await cookies();
-    const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await parseSessionCookie(sessionVal);
-
-    if (!session || (session.role !== 'admin' && session.role !== 'super_admin' && session.role !== 'operations' && session.role !== 'finance')) {
-      return NextResponse.json({ error: 'Unauthorized: Staff permissions required to send invoices' }, { status: 401 });
-    }
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+    const session = auth.session;
 
     const { id: paramId } = await params;
     if (!paramId) {
@@ -86,10 +82,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const tenantName = targetTenant?.fullName || targetInvoice.notes?.match(/(?:Resident|Tenant|Guest):\s*([^|;]+)/i)?.[1]?.trim() || 'Resident';
 
     // 4. Resolve portal link URL
-    const hostHeader = req.headers.get('host') || 'localhost:3000';
-    const protocol = req.headers.get('x-forwarded-proto') || 'http';
-    const origin = req.headers.get('origin') || `${protocol}://${hostHeader}`;
-    const portalUrl = `${origin}/portal`;
+    const portalUrl = `${getAppBaseUrl(req)}/portal`;
 
     // 5. Dispatch email
     const emailResult = await sendInvoiceNotificationEmail({
@@ -142,6 +135,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
   } catch (err: any) {
     console.error('Send invoice error:', err);
-    return NextResponse.json({ error: err.message || 'Internal server error while sending invoice' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

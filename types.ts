@@ -84,6 +84,7 @@ export interface Notification {
   sentAt: string;
   readCount: number;
   deliveredCount: number;
+  isRead?: boolean;
 }
 
 export interface AddOnRequest {

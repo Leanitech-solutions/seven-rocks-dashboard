@@ -4,6 +4,7 @@ import { DashboardProvider, useDashboardContext } from '../../DashboardContext';
 import Sidebar from '../../components/Sidebar';
 import Header from '../../components/Header';
 import CsvExportModal, { ExportDatasetType } from '../../components/CsvExportModal';
+import { LegalFooter } from '../../components/LegalFooter';
 import { usePathname, useRouter } from 'next/navigation';
 import { HelpCircle, X } from 'lucide-react';
 
@@ -76,6 +77,7 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
         <main className="flex-1 overflow-y-auto p-4 md:p-8 bg-slate-50">
           {/* We provide children context through standard React props where possible, but context is used by views */}
           {children}
+          <LegalFooter variant="compact" className="mt-10 rounded-xl border" />
         </main>
       </div>
 
@@ -143,5 +145,9 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
 }
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  return <DashboardLayoutContent>{children}</DashboardLayoutContent>;
+  return (
+    <DashboardProvider>
+      <DashboardLayoutContent>{children}</DashboardLayoutContent>
+    </DashboardProvider>
+  );
 }

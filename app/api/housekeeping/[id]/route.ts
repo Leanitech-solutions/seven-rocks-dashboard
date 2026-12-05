@@ -2,10 +2,24 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
 import { housekeepingRequests, tenants } from '../../../../server/schema';
 import { eq } from 'drizzle-orm';
+import { getTenantForSession, isStaffRole, requireAuth } from '../../../../lib/apiAuth';
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { id } = await params;
+
+    if (!isStaffRole(auth.session.role)) {
+      const currentTenant = await getTenantForSession(auth.session);
+      const existing = await db.select({ tenantId: housekeepingRequests.tenantId }).from(housekeepingRequests).where(eq(housekeepingRequests.id, id));
+      if (!existing.length) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      if (!currentTenant || existing[0].tenantId !== currentTenant.id) {
+        return NextResponse.json({ error: 'Forbidden: You do not have access to this request' }, { status: 403 });
+      }
+    }
+
     const raw = await req.text();
     const body = raw ? JSON.parse(raw) : {};
     const status = typeof body === 'string' ? body : body.status;
@@ -65,7 +79,20 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { id } = await params;
+
+    if (!isStaffRole(auth.session.role)) {
+      const currentTenant = await getTenantForSession(auth.session);
+      const existing = await db.select({ tenantId: housekeepingRequests.tenantId }).from(housekeepingRequests).where(eq(housekeepingRequests.id, id));
+      if (!existing.length) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      if (!currentTenant || existing[0].tenantId !== currentTenant.id) {
+        return NextResponse.json({ error: 'Forbidden: You do not have access to this request' }, { status: 403 });
+      }
+    }
+
     await db.delete(housekeepingRequests).where(eq(housekeepingRequests.id, id));
     return NextResponse.json({ success: true });
   } catch (error) {

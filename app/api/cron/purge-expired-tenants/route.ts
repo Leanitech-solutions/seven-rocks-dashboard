@@ -1,37 +1,23 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
-import { 
-  tenants, 
-  invoices, 
-  maintenanceTickets, 
-  housekeepingRequests, 
-  addOnRequests, 
-  contractExtensionRequests, 
-  inspections,
-  activityLogs
-} from '../../../../server/schema';
+import { tenants, activityLogs, invoices } from '../../../../server/schema';
 import { and, eq, lte, or, sql } from 'drizzle-orm';
-import { PII_WIPED_LABEL } from '../../../../lib/pii';
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../../lib/auth';
-import { cookies } from 'next/headers';
+import { eraseTenantOperationalPiiAndAssets } from '../../../../lib/erasure';
+import { getSession, isStaffRole } from '../../../../lib/apiAuth';
+import { getBaoRetentionStatus } from '../../../../lib/baoRetention';
 
-async function verifyStaffOrCron(req: Request) {
-  // Check auth header if external cron secret is provided
+async function verifyStaffOrCron(req: Request): Promise<boolean> {
   const authHeader = req.headers.get('authorization');
   if (process.env.CRON_SECRET && authHeader === `Bearer ${process.env.CRON_SECRET}`) {
     return true;
   }
 
-  // Check admin session cookie for manual triggering
-  const cookieStore = await cookies();
-  const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await parseSessionCookie(sessionVal);
-  if (session && (session.role === 'admin' || session.role === 'super_admin')) {
+  const session = await getSession();
+  if (session && isStaffRole(session.role)) {
     return true;
   }
 
-  // Allow localhost or manual operational triggers if no secret configured
-  return !process.env.CRON_SECRET;
+  return false;
 }
 
 export async function POST(req: Request) {
@@ -41,10 +27,10 @@ export async function POST(req: Request) {
     }
 
     const now = new Date();
-    // 90 days cutoff for absolute TTL
     const ninetyDaysAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
 
-    // Find checked-out tenants due for scheduled deletion OR exceeding 90-day absolute TTL
+    // Mandatory GDPR/DSG check-out erasure: process checked-out tenants past their
+    // scheduled deletion date or exceeding the 90-day absolute TTL (non-bypassable)
     const expiredTenants = await db
       .select()
       .from(tenants)
@@ -64,59 +50,57 @@ export async function POST(req: Request) {
         )
       );
 
-    const purgedList: { id: string; name: string; email: string; reason: string }[] = [];
+    const purgedList: { id: string; reason: string; assetsDestroyed: number }[] = [];
 
     for (const t of expiredTenants) {
-      // 1. Purge financial invoices & child records
-      await db.delete(invoices).where(eq(invoices.tenantId, t.id)).catch(() => {});
-      await db.delete(maintenanceTickets).where(eq(maintenanceTickets.tenantId, t.id)).catch(() => {});
-      await db.delete(housekeepingRequests).where(eq(housekeepingRequests.tenantId, t.id)).catch(() => {});
-      await db.delete(addOnRequests).where(eq(addOnRequests.tenantId, t.id)).catch(() => {});
-      await db.delete(contractExtensionRequests).where(eq(contractExtensionRequests.tenantId, t.id)).catch(() => {});
-      await db.delete(inspections).where(eq(inspections.tenantId, t.id)).catch(() => {});
-
-      // 2. Wipe ID and sensitive personal information
-      await db
-        .update(tenants)
-        .set({
-          idDocumentUrl: PII_WIPED_LABEL,
-          contractUrl: null,
-          additionalDocs: [],
-          phone: '',
-          dataPurgedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(tenants.id, t.id));
+      const { assetsDestroyed } = await eraseTenantOperationalPiiAndAssets(t);
 
       const is90dTTL = t.checkedOutAt && new Date(t.checkedOutAt) <= ninetyDaysAgo;
       const reason = is90dTTL ? '90-Day Absolute TTL Expiration' : '30-Day Scheduled Data Purge';
 
       purgedList.push({
         id: t.id,
-        name: t.fullName,
-        email: t.email,
         reason,
+        assetsDestroyed,
       });
 
-      // 3. Log audit activity
       await db.insert(activityLogs).values({
         type: 'tenant',
         user: 'System TTL Purge Engine',
         action: 'Automated Post-Checkout Data Purge',
-        details: `Purged ID documents and financial ledger records for ${t.fullName} (${t.roomNumber}). Trigger: ${reason}.`,
+        details: `Anonymized operational PII and destroyed ${assetsDestroyed} cloud file(s) for checked-out resident #${t.id.slice(0, 8)} (${reason}). Statutory BAO § 132 invoices retained.`,
       }).catch(() => {});
+    }
+
+    const allInvoices = await db
+      .select({ id: invoices.id, createdAt: invoices.createdAt, status: invoices.status })
+      .from(invoices);
+
+    let preservedBaoInvoicesCount = 0;
+    let baoExpiredInvoicesEligibleCount = 0;
+    for (const inv of allInvoices) {
+      const bao = getBaoRetentionStatus(inv.createdAt, now);
+      if (bao.protected) {
+        preservedBaoInvoicesCount += 1;
+      } else {
+        baoExpiredInvoicesEligibleCount += 1;
+      }
     }
 
     return NextResponse.json({
       success: true,
-      message: `Data purge completed. Processed ${purgedList.length} expired resident(s).`,
+      message: `Data purge completed. Processed ${purgedList.length} expired resident(s) while preserving ${preservedBaoInvoicesCount} invoice(s) within BAO § 132 retention.`,
       purgedCount: purgedList.length,
       purgedTenants: purgedList,
+      baoRetentionSummary: {
+        preservedWithin7Years: preservedBaoInvoicesCount,
+        eligibleAfter7Years: baoExpiredInvoicesEligibleCount,
+      },
       timestamp: now.toISOString(),
     });
   } catch (error: any) {
     console.error('Data purge cron error:', error);
-    return NextResponse.json({ error: error.message || 'Data purge process failed' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 

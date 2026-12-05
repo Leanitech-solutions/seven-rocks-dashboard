@@ -21,6 +21,20 @@ export interface PiiStatusInfo {
   explanation: string;
 }
 
+const IDENTITY_DOC_KEYWORDS = [
+  'passport',
+  'reisepass',
+  'id_card',
+  'id-card',
+  'identity',
+  'personalausweis',
+];
+
+export function isIdentityDocName(name: string): boolean {
+  const lower = (name || '').toLowerCase();
+  return IDENTITY_DOC_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
 /**
  * Checks if a tenant's registration timestamp is older than 48 hours.
  */
@@ -159,15 +173,7 @@ export function sanitizeTenantPii<T extends Record<string, any>>(rawTenant: T): 
     // Also sanitize any passport/ID scans inside additionalDocs
     if (Array.isArray(sanitized.additionalDocs)) {
       sanitized.additionalDocs = sanitized.additionalDocs.map((doc: any) => {
-        const name = (doc.name || '').toLowerCase();
-        if (
-          name.includes('passport') ||
-          name.includes('reisepass') ||
-          name.includes('id_card') ||
-          name.includes('id-card') ||
-          name.includes('identity') ||
-          name.includes('personalausweis')
-        ) {
+        if (isIdentityDocName(doc.name || '')) {
           return {
             ...doc,
             url: undefined,

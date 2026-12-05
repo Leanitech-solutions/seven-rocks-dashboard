@@ -2,21 +2,12 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { tenants, invoices, notifications, activityLogs, maintenanceTickets, housekeepingRequests } from '../../../server/schema';
 import { sql } from 'drizzle-orm';
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
-import { cookies } from 'next/headers';
-
-async function checkAdmin() {
-  const cookieStore = await cookies();
-  const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await parseSessionCookie(sessionVal);
-  return session && (session.role === 'admin' || session.role === 'super_admin');
-}
+import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
 
 export async function GET() {
   try {
-    if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
 
     // 1. Gather database table counts
     const [tenantCount] = await db.select({ count: sql<number>`count(*)` }).from(tenants);
@@ -90,6 +81,6 @@ export async function GET() {
     return NextResponse.json(auditReport);
   } catch (err: any) {
     console.error('Storage audit error:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

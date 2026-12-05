@@ -57,30 +57,7 @@ export default function Sidebar({
   const [userDepartment, setUserDepartment] = useState<string[]>([]);
 
   useEffect(() => {
-    // Parse basic info from client cookie for instant display
-    try {
-      const match = document.cookie.match(/(^| )seven_rocks_user=([^;]+)/);
-      if (match) {
-        let decoded = match[2];
-        try {
-          while (decoded !== decodeURIComponent(decoded)) {
-            decoded = decodeURIComponent(decoded);
-          }
-        } catch(e) {}
-        
-        const user = JSON.parse(decoded);
-        if (user && user.email) {
-          setAdminEmail(user.email);
-        }
-        if (user && user.role) {
-          setUserRole(user.role);
-        }
-      }
-    } catch (e) {
-      console.error('Failed to parse user cookie', e);
-    }
-
-    // Fetch fresh department from API (DB is source of truth)
+    // Fetch verified user identity & department directly from HttpOnly session (/api/me)
     fetch('/api/me')
       .then(r => r.json())
       .then(data => {

@@ -2,13 +2,17 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
 import { eq, or, and, ilike } from 'drizzle-orm';
 import { invoices, tenants, activityLogs } from '../../../../server/schema';
-import { cookies } from 'next/headers';
-import { SESSION_COOKIE_NAME, parseSessionCookie } from '../../../../lib/auth';
+import { BILLING_ROLES, getTenantForSession, requireAuth, requireRoles } from '../../../../lib/apiAuth';
+import { getBaoRetentionStatus } from '../../../../lib/baoRetention';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+    const sessionUser = auth.session;
+
     const { id: paramId } = await params;
     if (!paramId) {
       return NextResponse.json({ error: 'Invoice ID is required' }, { status: 400 });
@@ -19,20 +23,22 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       data = await req.json();
     } catch {}
 
-    // Determine requesting session
-    let sessionUser: any = null;
     let currentTenant: any = null;
-    try {
-      const cookieStore = await cookies();
-      const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-      sessionUser = await parseSessionCookie(sessionVal);
-      if (sessionUser && sessionUser.role === 'tenant') {
-        const t = await db.select().from(tenants).where(
-          or(eq(tenants.userId, sessionUser.id), eq(tenants.email, sessionUser.email))
-        ).limit(1);
-        if (t.length > 0) currentTenant = t[0];
+    if (sessionUser.role === 'tenant') {
+      currentTenant = await getTenantForSession(sessionUser);
+      if (!currentTenant) {
+        return NextResponse.json({ error: 'Tenant record not found' }, { status: 403 });
       }
-    } catch {}
+      // Tenants may only submit a Desk Payment Request on their own invoice, never alter amounts, paymentDate, or mark Paid
+      if (data.status && data.status !== 'Desk Payment Requested') {
+        return NextResponse.json({ error: 'Forbidden: Residents can only request desk payment settlement' }, { status: 403 });
+      }
+      if (data.amount !== undefined || (data.paymentDate !== undefined && data.paymentDate !== null)) {
+        return NextResponse.json({ error: 'Forbidden: Residents cannot alter invoice amounts or settlement dates' }, { status: 403 });
+      }
+    } else if (!BILLING_ROLES.includes(sessionUser.role)) {
+      return NextResponse.json({ error: 'Forbidden: Billing permissions required' }, { status: 403 });
+    }
 
     // 1. Locate existing invoice
     let targetInvoice: any = null;
@@ -98,8 +104,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 
         const inserted = await db.insert(invoices).values({
           tenantId: targetTenant.id,
-          amount: String(data.amount ?? total),
-          status: data.status || 'Desk Payment Requested',
+          amount: String(currentTenant ? total : (data.amount ?? total)),
+          status: currentTenant ? 'Desk Payment Requested' : (data.status || 'Desk Payment Requested'),
           dueDate: targetTenant.leaseEnd ? String(targetTenant.leaseEnd) : new Date().toISOString().split('T')[0],
           type: 'Standard Invoice',
           description: 'Monthly Serviced Residence Fee',
@@ -112,8 +118,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
           vatRate: '10',
           vatAmount: String(vat),
           paymentMethod: data.paymentMethod || null,
-          paymentDate: data.paymentDate || null,
-          paymentChannel: data.paymentChannel || 'Desk',
+          paymentDate: currentTenant ? null : (data.paymentDate || null),
+          paymentChannel: currentTenant ? 'Desk' : (data.paymentChannel || 'Desk'),
           notes: `Invoice No: ${rawId}`,
         }).returning();
 
@@ -131,10 +137,10 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     const updatePayload: Record<string, any> = {
       updatedAt: new Date(),
     };
-    if (data.status !== undefined) updatePayload.status = data.status;
+    if (data.status !== undefined) updatePayload.status = currentTenant ? 'Desk Payment Requested' : data.status;
     if (data.paymentMethod !== undefined) updatePayload.paymentMethod = data.paymentMethod;
-    if (data.paymentDate !== undefined) updatePayload.paymentDate = data.paymentDate;
-    if (data.paymentChannel !== undefined) updatePayload.paymentChannel = data.paymentChannel;
+    if (data.paymentDate !== undefined && !currentTenant) updatePayload.paymentDate = data.paymentDate;
+    if (data.paymentChannel !== undefined) updatePayload.paymentChannel = currentTenant ? 'Desk' : data.paymentChannel;
     if (data.notes !== undefined) {
       const existingNotes = targetInvoice.notes || '';
       const invNoMatch = existingNotes.match(/Invoice\s*(?:No\.?|#)?\s*:?\s*([A-Za-z0-9-]+)/i);
@@ -144,7 +150,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         updatePayload.notes = data.notes;
       }
     }
-    if (data.amount !== undefined) updatePayload.amount = String(data.amount);
+    if (data.amount !== undefined && !currentTenant) updatePayload.amount = String(data.amount);
 
     const res = await db.update(invoices).set(updatePayload).where(eq(invoices.id, targetInvoice.id)).returning();
     if (!res || res.length === 0) {
@@ -172,9 +178,18 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       } else if (data.status === 'Paid') {
         await db.insert(activityLogs).values({
           type: 'billing',
-          user: 'Front Desk Staff',
+          user: sessionUser.email || 'Front Desk Staff',
           action: 'Invoice Confirmed Paid',
           details: `Invoice #${invoiceLabel} (€${updated.amount}) for ${residentName} verified and confirmed as PAID via ${data.paymentMethod || 'Desk Terminal'}.`,
+        });
+      }
+
+      if (data.amount !== undefined && !currentTenant && String(targetInvoice.amount) !== String(updated.amount)) {
+        await db.insert(activityLogs).values({
+          type: 'billing',
+          user: sessionUser.email || 'Staff Admin',
+          action: 'Invoice Amount Modified',
+          details: `Invoice #${invoiceLabel} amount changed from €${targetInvoice.amount} to €${updated.amount} for ${residentName} by ${sessionUser.email}.`,
         });
       }
     } catch (e) {
@@ -184,36 +199,78 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json({ ...updated, invoiceNumber: invoiceLabel });
   } catch (error: any) {
     console.error('Invoice update error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(BILLING_ROLES);
+    if (auth.error) return auth.error;
+
     const { id: paramId } = await params;
     if (!paramId) {
       return NextResponse.json({ error: 'Invoice ID is required' }, { status: 400 });
     }
     const rawId = decodeURIComponent(paramId).trim();
 
-    let res: any[] = [];
+    let foundRows: any[] = [];
     if (UUID_REGEX.test(rawId)) {
-      res = await db.delete(invoices).where(eq(invoices.id, rawId)).returning();
+      foundRows = await db.select().from(invoices).where(eq(invoices.id, rawId)).limit(1);
     } else {
-      res = await db.delete(invoices).where(
-        or(
-          ilike(invoices.notes, `%${rawId}%`),
-          ilike(invoices.description, `%${rawId}%`)
+      foundRows = await db
+        .select()
+        .from(invoices)
+        .where(
+          or(
+            ilike(invoices.notes, `%${rawId}%`),
+            ilike(invoices.description, `%${rawId}%`)
+          )
         )
-      ).returning();
+        .limit(1);
     }
+
+    if (!foundRows || foundRows.length === 0) {
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
+    }
+
+    const targetInvoice = foundRows[0];
+    if (targetInvoice.status === 'Paid') {
+      const bao = getBaoRetentionStatus(targetInvoice.createdAt || targetInvoice.paymentDate);
+      if (bao.protected) {
+        return NextResponse.json(
+          {
+            error: `Statutory Austrian BAO § 132 retention prevents deleting settled fiscal invoices before ${bao.retainUntil}; record an adjustment or credit note instead.`,
+            baoRetentionUntil: bao.retainUntil,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    const res = await db
+      .delete(invoices)
+      .where(eq(invoices.id, targetInvoice.id))
+      .returning();
 
     if (!res || res.length === 0) {
       return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
     }
+
+    try {
+      await db.insert(activityLogs).values({
+        type: 'billing',
+        user: auth.session.email || 'Staff Admin',
+        action: 'Invoice Deleted',
+        details: `Invoice #${rawId} (€${res[0].amount}) deleted by ${auth.session.email}.`,
+      });
+    } catch (e) {
+      console.error('Failed to log invoice deletion:', e);
+    }
+
     return NextResponse.json({ success: true, deleted: res[0] });
   } catch (error: any) {
     console.error('Invoice deletion error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

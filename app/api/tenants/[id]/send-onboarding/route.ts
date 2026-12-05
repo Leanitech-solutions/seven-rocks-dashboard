@@ -4,9 +4,14 @@ import { tenants } from '../../../../../server/schema';
 import { eq } from 'drizzle-orm';
 import { sendTenantOnboardingEmail } from '../../../../../lib/email';
 import crypto from 'crypto';
+import { STAFF_ROLES, requireRoles } from '../../../../../lib/apiAuth';
+import { getAppBaseUrl } from '../../../../../lib/appUrl';
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     const existing = await db.select().from(tenants).where(eq(tenants.id, id));
 
@@ -31,11 +36,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       })
       .where(eq(tenants.id, id));
 
-    // Determine host origin for onboarding URL
-    const hostHeader = req.headers.get('host') || 'localhost:3000';
-    const protocol = req.headers.get('x-forwarded-proto') || 'http';
-    const origin = req.headers.get('origin') || `${protocol}://${hostHeader}`;
-    const onboardingUrl = `${origin}/onboard?token=${token}`;
+    // Determine canonical base URL for onboarding link
+    const onboardingUrl = `${getAppBaseUrl(req)}/onboard?token=${token}`;
 
     // Send onboarding email
     const emailResult = await sendTenantOnboardingEmail({
@@ -59,7 +61,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
   } catch (error: any) {
     console.error('Failed to send onboarding email:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 

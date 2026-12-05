@@ -14,6 +14,7 @@ import {
   FileText,
   ArrowRight
 } from 'lucide-react';
+import { LegalFooter } from '../../components/LegalFooter';
 
 interface TenantRetentionData {
   id: string;
@@ -81,7 +82,7 @@ function RetentionPageContent() {
 
     if (action === 'delete_now') {
       const confirmed = window.confirm(
-        'Are you sure you want to permanently delete all personal identification documents and financial records now? This action cannot be undone.'
+        'Are you sure you want to permanently erase your personal identification documents, uploaded contracts, handover photos, and stay profile now? (Note: Statutory accounting invoices are preserved for 7 years under Austrian BAO § 132 tax law.) This action cannot be undone.'
       );
       if (!confirmed) return;
     }
@@ -103,12 +104,16 @@ function RetentionPageContent() {
       }
 
       setSuccessMessage(result.message);
+      if (result.tenant) {
+        setTenant(result.tenant);
+      }
 
-      // Re-fetch updated state
-      const freshRes = await fetch(`/api/retention?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`);
-      if (freshRes.ok) {
-        const freshData = await freshRes.json();
-        setTenant(freshData.tenant);
+      if (!result.isPurged) {
+        const freshRes = await fetch(`/api/retention?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`);
+        if (freshRes.ok) {
+          const freshData = await freshRes.json();
+          setTenant(freshData.tenant);
+        }
       }
     } catch (err: any) {
       setError(err.message || 'Operation failed. Please try again.');
@@ -218,9 +223,9 @@ function RetentionPageContent() {
               <div className="w-10 h-10 rounded-full bg-stone-200 text-stone-600 mx-auto flex items-center justify-center">
                 <Trash2 className="h-5 w-5" />
               </div>
-              <h3 className="font-bold text-sm text-stone-800">Data Permanently Purged</h3>
+              <h3 className="font-bold text-sm text-stone-800">Operational Personal Data Permanently Erased</h3>
               <p className="text-xs text-stone-600 leading-relaxed max-w-sm mx-auto">
-                All personal identification documents, financial ledger invoices, and lease agreement records for this stay have been purged from our active directory.
+                All personal identification documents, uploaded contracts, handover photos, credentials, and operational stay history have been erased and anonymized. Statutory accounting invoices remain archived for 7 years under Austrian tax law (BAO § 132).
               </p>
               {tenant.dataPurgedAt && (
                 <span className="text-[10px] text-stone-400 font-mono block">
@@ -236,7 +241,7 @@ function RetentionPageContent() {
                   <span>Scheduled Data Deletion</span>
                 </div>
                 <p className="text-xs text-emerald-850 leading-relaxed">
-                  Your identification documents and financial history are currently scheduled for permanent removal on:
+                  Your identification documents, uploaded contracts, handover photos, and operational stay data are currently scheduled for permanent erasure &amp; anonymization on:
                 </p>
                 <div className="text-lg font-black font-mono text-emerald-950">
                   {tenant?.scheduledDataPurgeDate}
@@ -309,10 +314,10 @@ function RetentionPageContent() {
                     className="w-full py-3 px-4 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 rounded-2xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center space-x-2"
                   >
                     <Trash2 className="h-4 w-4 text-red-600" />
-                    <span>Delete All My ID & Financial Records Immediately</span>
+                    <span>Delete All My ID &amp; Operational Records Immediately</span>
                   </button>
                   <p className="text-[10px] text-stone-400 text-center mt-1.5">
-                    Irrevocably deletes passport/ID uploads, invoices, and stay compliance documents.
+                    Irrevocably deletes passport/ID uploads, contracts, handover photos, and operational history. Accounting invoices are retained for 7 years per BAO § 132.
                   </p>
                 </div>
               </div>
@@ -327,11 +332,7 @@ function RetentionPageContent() {
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="text-center text-xs text-stone-400 space-y-1">
-          <p>&copy; {new Date().getFullYear()} Seven Rocks Property Management GmbH.</p>
-          <p>Vienna, Austria &bull; Data Governance Office</p>
-        </div>
+        {/* Footer provided by RetentionPage outer shell */}
       </div>
     </div>
   );
@@ -339,12 +340,19 @@ function RetentionPageContent() {
 
 export default function RetentionPage() {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen bg-[#F9F8F6] flex items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-[#3C3C2A]" />
+    <div className="min-h-screen flex flex-col bg-[#F9F8F6]">
+      <div className="flex-1">
+        <Suspense
+          fallback={
+            <div className="min-h-[60vh] bg-[#F9F8F6] flex items-center justify-center">
+              <Loader2 className="h-6 w-6 animate-spin text-[#3C3C2A]" />
+            </div>
+          }
+        >
+          <RetentionPageContent />
+        </Suspense>
       </div>
-    }>
-      <RetentionPageContent />
-    </Suspense>
+      <LegalFooter variant="light" />
+    </div>
   );
 }

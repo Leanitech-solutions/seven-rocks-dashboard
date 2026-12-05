@@ -4,6 +4,8 @@ import { tenants, users, activityLogs } from '../../../../server/schema';
 import { eq } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 import { setAuthCookies, AuthSession } from '../../../../lib/auth';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '../../../../lib/rateLimit';
+import { validatePasswordStrength } from '../../../../lib/passwordPolicy';
 
 export async function GET(req: Request) {
   try {
@@ -53,20 +55,27 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid or already used password reset link.' }, { status: 404 });
   } catch (error: any) {
     console.error('Failed to verify reset password token:', error);
-    return NextResponse.json({ error: error.message || 'Token verification failed.' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
   try {
+    const clientIp = getClientIp(req);
+    const ipLimit = checkRateLimit(`reset-ip:${clientIp}`, 10, 60 * 1000);
+    if (!ipLimit.allowed) {
+      return rateLimitResponse('Too many password reset attempts. Please try again later.', ipLimit.retryAfterSeconds);
+    }
+
     const { token, password } = await req.json();
 
     if (!token || !password) {
       return NextResponse.json({ error: 'Token and new password are required' }, { status: 400 });
     }
 
-    if (typeof password !== 'string' || password.length < 6) {
-      return NextResponse.json({ error: 'Password must be at least 6 characters long' }, { status: 400 });
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      return NextResponse.json({ error: passwordError }, { status: 400 });
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
@@ -159,6 +168,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid or expired password reset link.' }, { status: 404 });
   } catch (error: any) {
     console.error('Password reset update error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to update password.' }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

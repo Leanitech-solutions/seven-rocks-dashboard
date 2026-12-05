@@ -29,10 +29,7 @@ export const INITIAL_TENANTS: Tenant[] = [
     monthlyRent: 1200,
     oneTimeAdminFee: 90,
     activeAddOns: ['Fitness (Mo - €30)', 'Basic Kitchen Kit (€28/Mo)'],
-    checkInImages: [
-      'https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=600&q=80',
-      'https://images.unsplash.com/photo-1552321554-5fefe8c9ef14?auto=format&fit=crop&w=600&q=80'
-    ],
+    checkInImages: [],
     checkOutImages: [],
     inventoryItems: [
       { name: 'Double Bed (Comfort Series)', quantity: 1, condition: 'Good' },
@@ -65,10 +62,7 @@ export const INITIAL_TENANTS: Tenant[] = [
     monthlyRent: 1500,
     oneTimeAdminFee: 90,
     activeAddOns: ['Combo Package (Mo - €45)', 'Complete Kitchen Kit (€68/Mo)', 'Laundry Services (€15/Mo)'],
-    checkInImages: [
-      'https://images.unsplash.com/photo-1556911220-e15b29be8c8f?auto=format&fit=crop&w=600&q=80',
-      'https://images.unsplash.com/photo-1582139329536-e7284fece509?auto=format&fit=crop&w=600&q=80'
-    ],
+    checkInImages: [],
     checkOutImages: [],
     inventoryItems: [
       { name: 'King Bed (Elite Series)', quantity: 1, condition: 'Good' },
@@ -129,12 +123,8 @@ export const INITIAL_TENANTS: Tenant[] = [
     monthlyRent: 1400,
     oneTimeAdminFee: 90,
     activeAddOns: [],
-    checkInImages: [
-      'https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=600&q=80'
-    ],
-    checkOutImages: [
-      'https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?auto=format&fit=crop&w=600&q=80'
-    ],
+    checkInImages: [],
+    checkOutImages: [],
     inventoryItems: [
       { name: 'Studio Single Bed', quantity: 1, condition: 'Good' },
       { name: 'Compact Armchair', quantity: 1, condition: 'Good' },
@@ -162,9 +152,7 @@ export const INITIAL_TENANTS: Tenant[] = [
     monthlyRent: 1100,
     oneTimeAdminFee: 90,
     activeAddOns: ['Wellness (Mo - €25)', 'Laundry Services (€15/Mo)'],
-    checkInImages: [
-      'https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=600&q=80'
-    ],
+    checkInImages: [],
     checkOutImages: [],
     inventoryItems: [
       { name: 'Comfort Single Bed', quantity: 1, condition: 'Good' },
@@ -193,9 +181,7 @@ export const INITIAL_TENANTS: Tenant[] = [
     monthlyRent: 1650,
     oneTimeAdminFee: 90,
     activeAddOns: ['Car Parking (€95/Mo)', 'Fitness (10 Days - €50)'],
-    checkInImages: [
-      'https://images.unsplash.com/photo-1556911220-e15b29be8c8f?auto=format&fit=crop&w=600&q=80'
-    ],
+    checkInImages: [],
     checkOutImages: [],
     inventoryItems: [
       { name: 'Double Bed (Comfort Series)', quantity: 1, condition: 'Good' },
@@ -350,7 +336,7 @@ export const INITIAL_HOUSEKEEPING_REQUESTS: HousekeepingRequest[] = [
     frequency: 'Single Use',
     priceValue: 40,
     status: 'Scheduled',
-    notes: 'Please vacuum thoroughly due to pollen allergy.'
+    notes: 'Please vacuum carpet and wipe surfaces thoroughly.'
   },
   {
     id: 'HKP-302',

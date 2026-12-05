@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect } from 'react';
+import { LEGAL_ENTITY } from '../lib/legalEntity';
 import { 
   FileText, 
   Upload, 
@@ -79,21 +80,21 @@ export interface CompanyDetails {
   tagline: string;
 }
 
-// Approved Official Company & Banking Credentials
+// Approved Official Company & Banking Credentials (derived from canonical LEGAL_ENTITY)
 export const OFFICIAL_COMPANY_DETAILS: CompanyDetails = {
-  name: 'SEVEN ROCKS GmbH',
+  name: LEGAL_ENTITY.legalName,
   logoUrl: '',
-  addressLine1: 'Laaer Berg Straße 47A 1100',
-  addressCity: 'wien',
-  fullAddress: 'Laaer Berg Straße 47A 1100 wien AT',
-  email: 'sales@sevenrocksvienna.com',
-  infoEmail: 'info@sevenrocksvienna.com',
-  phone: '+31650258304',
-  uidNr: 'ATU83575105',
-  bank: 'ERSTE BANK DER OESTERREICHISCHEN SPARKASSEN AG',
-  accountName: 'Seven Rocks GmbH',
-  iban: 'AT552011185792653900',
-  bic: 'GIBAATWWXXX',
+  addressLine1: `${LEGAL_ENTITY.streetAddress} ${LEGAL_ENTITY.postalCode}`,
+  addressCity: LEGAL_ENTITY.city,
+  fullAddress: LEGAL_ENTITY.fullAddress,
+  email: LEGAL_ENTITY.salesEmail,
+  infoEmail: LEGAL_ENTITY.generalEmail,
+  phone: LEGAL_ENTITY.phone,
+  uidNr: LEGAL_ENTITY.uidNr,
+  bank: LEGAL_ENTITY.bank.name,
+  accountName: LEGAL_ENTITY.bank.accountName,
+  iban: LEGAL_ENTITY.bank.iban,
+  bic: LEGAL_ENTITY.bank.bic,
   tagline: 'Thank you for choosing Seven Rocks Vienna!'
 };
 
@@ -762,8 +763,105 @@ export default function DocumentGeneratorView({
               .no-print { display: none !important; }
               .page-break-avoid { page-break-inside: avoid; break-inside: avoid; }
             }
+            /* Self-hosted print layout styles (zero external CSS CDN requests) */
+            .flex { display: flex; }
+            .inline-block { display: inline-block; }
+            .flex-col { flex-direction: column; }
+            .justify-between { justify-content: space-between; }
+            .items-start { align-items: flex-start; }
+            .items-center { align-items: center; }
+            .gap-4 { gap: 16px; }
+            .gap-8 { gap: 32px; }
+            .grid { display: grid; }
+            .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .space-y-0\.5 > * + * { margin-top: 2px; }
+            .space-y-1 > * + * { margin-top: 4px; }
+            .space-y-2 > * + * { margin-top: 8px; }
+            .space-y-3 > * + * { margin-top: 12px; }
+            .space-y-4 > * + * { margin-top: 16px; }
+            .space-y-6 > * + * { margin-top: 24px; }
+            .space-x-2 > * + * { margin-left: 8px; }
+            .space-x-2\.5 > * + * { margin-left: 10px; }
+            .p-2\.5 { padding: 10px; }
+            .p-3 { padding: 12px; }
+            .p-3\.5 { padding: 14px; }
+            .px-2 { padding-left: 8px; padding-right: 8px; }
+            .px-2\.5 { padding-left: 10px; padding-right: 10px; }
+            .px-3 { padding-left: 12px; padding-right: 12px; }
+            .py-1 { padding-top: 4px; padding-bottom: 4px; }
+            .py-2 { padding-top: 8px; padding-bottom: 8px; }
+            .py-2\.5 { padding-top: 10px; padding-bottom: 10px; }
+            .pt-1 { padding-top: 4px; }
+            .pt-2 { padding-top: 8px; }
+            .pt-3 { padding-top: 12px; }
+            .pt-6 { padding-top: 24px; }
+            .pt-8 { padding-top: 32px; }
+            .pb-5 { padding-bottom: 20px; }
+            .mt-6 { margin-top: 24px; }
+            .mb-8 { margin-bottom: 32px; }
+            .w-1\/3 { width: 33.333333%; }
+            .w-6 { width: 24px; }
+            .h-6 { height: 24px; }
+            .w-10 { width: 40px; }
+            .h-10 { height: 40px; }
+            .w-auto { width: auto; }
+            .w-full { width: 100%; }
+            .max-w-\[100px\] { max-width: 100px; }
+            .max-w-\[140px\] { max-width: 140px; }
+            .max-w-\[280px\] { max-width: 280px; }
+            .object-contain { object-fit: contain; }
+            .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+            .font-serif { font-family: Georgia, "Times New Roman", serif; }
+            .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+            .font-medium { font-weight: 500; }
+            .font-semibold { font-weight: 600; }
+            .font-bold { font-weight: 700; }
+            .font-extrabold { font-weight: 800; }
+            .italic { font-style: italic; }
+            .uppercase { text-transform: uppercase; }
+            .tracking-wide { letter-spacing: 0.025em; }
+            .tracking-wider { letter-spacing: 0.05em; }
+            .tracking-tight { letter-spacing: -0.025em; }
+            .leading-tight { line-height: 1.25; }
+            .leading-relaxed { line-height: 1.5; }
+            .text-left { text-align: left; }
+            .text-right { text-align: right; }
+            .text-center { text-align: center; }
+            .text-xs { font-size: 12px; }
+            .text-sm { font-size: 14px; }
+            .text-lg { font-size: 18px; }
+            .text-3xl { font-size: 28px; }
+            .text-\[7\.5px\] { font-size: 7.5px; }
+            .text-\[9px\] { font-size: 9px; }
+            .text-\[9\.5px\] { font-size: 9.5px; }
+            .text-\[10px\] { font-size: 10px; }
+            .text-\[11px\] { font-size: 11px; }
+            .bg-slate-50 { background-color: #f8fafc; }
+            .bg-slate-100 { background-color: #f1f5f9; }
+            .text-slate-400 { color: #94a3b8; }
+            .text-slate-500 { color: #64748b; }
+            .text-slate-600 { color: #475569; }
+            .text-slate-700 { color: #334155; }
+            .text-slate-800 { color: #1e293b; }
+            .text-slate-900 { color: #0f172a; }
+            .text-emerald-800 { color: #065f46; }
+            .text-emerald-900 { color: #064e3b; }
+            .text-\[\#A4854E\] { color: #A4854E; }
+            .text-\[\#8C733E\] { color: #8C733E; }
+            .border { border: 1px solid #cbd5e1; }
+            .border-t { border-top: 1px solid #e2e8f0; }
+            .border-b-2 { border-bottom: 2px solid #1e293b; }
+            .border-slate-100 { border-color: #f1f5f9; }
+            .border-slate-200 { border-color: #e2e8f0; }
+            .border-slate-400 { border-color: #94a3b8; }
+            .border-slate-800 { border-color: #1e293b; }
+            .border-slate-900 { border-color: #0f172a; }
+            .divide-y > * + * { border-top: 1px solid #e2e8f0; }
+            .rounded { border-radius: 4px; }
+            .rounded-lg { border-radius: 8px; }
+            .overflow-hidden { overflow: hidden; }
           </style>
-          <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
         </head>
         <body>
           <div class="print-container">

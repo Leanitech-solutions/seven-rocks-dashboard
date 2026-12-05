@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
-import { addOnRequests, addOnServices, tenants } from '../../../../server/schema';
+import { addOnRequests, addOnServices, tenants, activityLogs } from '../../../../server/schema';
 import { eq } from 'drizzle-orm';
+import { STAFF_ROLES, getTenantForSession, isStaffRole, requireAuth, requireRoles } from '../../../../lib/apiAuth';
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireRoles(STAFF_ROLES);
+    if (auth.error) return auth.error;
+
     const { id } = await params;
     const body = await req.json();
     const { status, paymentStatus } = body;
@@ -46,8 +50,32 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { id } = await params;
+    if (!isStaffRole(auth.session.role)) {
+      const currentTenant = await getTenantForSession(auth.session);
+      const existing = await db.select({ tenantId: addOnRequests.tenantId }).from(addOnRequests).where(eq(addOnRequests.id, id));
+      if (!existing.length) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      if (!currentTenant || existing[0].tenantId !== currentTenant.id) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    }
+
     await db.delete(addOnRequests).where(eq(addOnRequests.id, id));
+
+    try {
+      await db.insert(activityLogs).values({
+        type: 'addon',
+        user: auth.session.email || 'User',
+        action: 'Add-on Request Deleted',
+        details: `Add-on request ${id} deleted by ${auth.session.email}.`,
+      });
+    } catch (e) {
+      console.error('Failed to log add-on request deletion:', e);
+    }
+
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error deleting add-on request:', error);

@@ -27,6 +27,6 @@ export async function GET() {
 
     return NextResponse.json(allAdmins);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { verifyEmailTransport, sendEmail } from '../../../../lib/email';
+import { requireRoles } from '../../../../lib/apiAuth';
 
 export async function GET() {
   try {
+    const auth = await requireRoles(['super_admin']);
+    if (auth.error) return auth.error;
+
     const status = await verifyEmailTransport();
     return NextResponse.json({
       success: true,
@@ -21,6 +25,9 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const auth = await requireRoles(['super_admin']);
+    if (auth.error) return auth.error;
+
     const body = await req.json().catch(() => ({}));
     const to = body.to || process.env.GOOGLE_EMAIL || process.env.SMTP_USER;
 

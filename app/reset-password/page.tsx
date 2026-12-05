@@ -5,6 +5,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { KeyRound, CheckCircle2, AlertCircle, Eye, EyeOff, Loader2, Lock, ArrowRight, ShieldCheck, Mail } from 'lucide-react';
 import { SevenRocksLogo } from '../../components/SevenRocksLogo';
 import { Skeleton } from '../../components/Skeleton';
+import { validatePasswordStrength } from '../../lib/passwordPolicy';
+import { LegalFooter } from '../../components/LegalFooter';
 
 function ResetPasswordContent() {
   const searchParams = useSearchParams();
@@ -78,8 +80,9 @@ function ResetPasswordContent() {
     e.preventDefault();
     setFormError('');
 
-    if (password.length < 6) {
-      setFormError('Password must be at least 6 characters long.');
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      setFormError(passwordError);
       return;
     }
 
@@ -102,15 +105,6 @@ function ResetPasswordContent() {
       if (!res.ok || data.error) {
         setFormError(data.error || 'Failed to update password. Please try again.');
       } else {
-        if (data.user || user) {
-          const u = data.user || user;
-          if (typeof window !== 'undefined') {
-            if (data.role === 'tenant' || userType === 'tenant') {
-              localStorage.setItem('logged_in_tenant_id', u.id);
-              localStorage.setItem('logged_in_tenant_email', u.email);
-            }
-          }
-        }
         setIsSuccess(true);
       }
     } catch (err: any) {
@@ -283,7 +277,7 @@ function ResetPasswordContent() {
                     type={showPassword ? 'text' : 'password'}
                     required
                     minLength={6}
-                    placeholder="Enter at least 6 characters"
+                    placeholder="Min. 10 chars, uppercase, lowercase & number"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full bg-brand-surface border border-brand-border rounded-xl py-2.5 pl-9 pr-10 text-xs font-semibold text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary focus:bg-white transition-all"
@@ -366,10 +360,10 @@ function ResetPasswordContent() {
       </div>
 
       {/* Footer Info */}
-      <div className="mt-8 text-center text-xs text-brand-stone z-10 space-y-1">
-        <p>&copy; {new Date().getFullYear()} Seven Rocks GmbH. Secure Password Recovery.</p>
-        <p className="text-[11px] opacity-75">Encrypted with modern standard cryptographic hashing.</p>
-      </div>
+      <LegalFooter
+        variant="light"
+        className="mt-8 bg-transparent border-brand-border/60 z-10"
+      />
     </div>
   );
 }
