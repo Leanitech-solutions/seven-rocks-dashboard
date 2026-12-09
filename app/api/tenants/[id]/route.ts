@@ -3,8 +3,8 @@ import { db } from '../../../../server/db';
 import { eq } from 'drizzle-orm';
 import { tenants } from '../../../../server/schema';
 import { STAFF_ROLES, requireRoles } from '../../../../lib/apiAuth';
-import { PII_WIPED_LABEL } from '../../../../lib/pii';
-import { deleteTenantForStaff, wipeIdentityAssetsOnly } from '../../../../lib/erasure';
+import { PII_WIPED_LABEL, isIdentityDocName } from '../../../../lib/pii';
+import { deleteTenantForStaff, destroyCloudinaryAssets, wipeIdentityAssetsOnly } from '../../../../lib/erasure';
 
 const isUUID = (str: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
@@ -28,6 +28,17 @@ async function handleSaveTenant(id: string, data: any) {
 
   const existingTenant = await findExistingTenant(id, data.email);
 
+  if (typeof data.idUploadedAt === 'string') {
+    const parsedUpload = new Date(data.idUploadedAt);
+    if (!isNaN(parsedUpload.getTime())) {
+      data.idUploadedAt = parsedUpload;
+    } else {
+      delete data.idUploadedAt;
+    }
+  } else if (data.idUploadedAt === undefined) {
+    delete data.idUploadedAt;
+  }
+
   // Enforce PII Reviewed & Wiped logic (including Cloudinary blob destruction)
   const shouldWipeIdentity =
     data.idDocumentVerified === true ||
@@ -35,10 +46,35 @@ async function handleSaveTenant(id: string, data: any) {
     data.idVerificationStatus === 'verified' ||
     data.piiReviewed === true;
 
+  const incomingIdUrl = typeof data.idDocumentUrl === 'string' ? data.idDocumentUrl.trim() : '';
+  const prevIdUrl = existingTenant?.idDocumentUrl || '';
+  const hasRealIncomingId = Boolean(incomingIdUrl && incomingIdUrl !== PII_WIPED_LABEL);
+  const idUrlChangedToNewFile = hasRealIncomingId && incomingIdUrl !== prevIdUrl;
+
+  const prevIdentityDocUrls = new Set(
+    (Array.isArray(existingTenant?.additionalDocs) ? existingTenant.additionalDocs : [])
+      .filter((d: any) => d && typeof d === 'object' && !d.wiped && d.url && isIdentityDocName(d.name || ''))
+      .map((d: any) => String(d.url))
+  );
+  const incomingIdentityDocAdded = Array.isArray(data.additionalDocs)
+    ? data.additionalDocs.some(
+        (d: any) =>
+          d &&
+          typeof d === 'object' &&
+          !d.wiped &&
+          Boolean(d.url) &&
+          isIdentityDocName(d.name || '') &&
+          !prevIdentityDocUrls.has(String(d.url))
+      )
+    : false;
+
   if (shouldWipeIdentity) {
     data.idVerificationStatus = 'reviewed';
-    if (!data.piiReviewedAt) data.piiReviewedAt = new Date();
-    if (!data.piiWipedAt) data.piiWipedAt = new Date();
+    data.piiReviewedAt = existingTenant?.piiReviewedAt || data.piiReviewedAt || new Date();
+    data.piiWipedAt = existingTenant?.piiWipedAt || data.piiWipedAt || new Date();
+    if (!existingTenant?.idUploadedAt && !data.idUploadedAt && (prevIdUrl || incomingIdUrl)) {
+      data.idUploadedAt = new Date();
+    }
 
     if (existingTenant) {
       const { sanitizedAdditionalDocs } = await wipeIdentityAssetsOnly({
@@ -51,6 +87,17 @@ async function handleSaveTenant(id: string, data: any) {
     }
 
     data.idDocumentUrl = PII_WIPED_LABEL;
+  } else if (idUrlChangedToNewFile || incomingIdentityDocAdded) {
+    // New identity document uploaded: start a fresh 48-hour upload window and clear old wipe markers.
+    data.idUploadedAt = new Date();
+    data.piiReviewedAt = null;
+    data.piiWipedAt = null;
+
+    if (idUrlChangedToNewFile && prevIdUrl && prevIdUrl !== PII_WIPED_LABEL) {
+      await destroyCloudinaryAssets([prevIdUrl]);
+    }
+  } else if (!existingTenant && hasRealIncomingId && !data.idUploadedAt) {
+    data.idUploadedAt = new Date();
   }
 
   // Convert date strings to Date objects for Drizzle timestamp columns

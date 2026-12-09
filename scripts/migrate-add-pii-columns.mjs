@@ -15,13 +15,14 @@ if (!match) {
 const sql = neon(match[1]);
 
 async function main() {
-  console.log('Adding PII review & wipe tracking columns to tenants table...');
+  console.log('Adding PII review, upload, and wipe tracking columns to tenants table...');
   await sql`
     ALTER TABLE tenants
+    ADD COLUMN IF NOT EXISTS id_uploaded_at timestamp,
     ADD COLUMN IF NOT EXISTS pii_reviewed_at timestamp,
     ADD COLUMN IF NOT EXISTS pii_wiped_at timestamp;
   `;
-  console.log('✅ Columns pii_reviewed_at and pii_wiped_at added successfully.');
+  console.log('✅ Columns id_uploaded_at, pii_reviewed_at, and pii_wiped_at added successfully.');
 }
 
 main().catch(err => {

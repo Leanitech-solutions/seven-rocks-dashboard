@@ -243,6 +243,7 @@ export default function PortalPage() {
       onDeleteHousekeeping={handleDeleteHousekeeping}
       onAddTicket={handleAddTicket}
       onPayInvoice={handlePayInvoice}
+      onUpdateTenant={setTenant}
       extensionRequests={extensionRequests}
       onAddExtensionRequest={handleAddExtensionRequest}
       policies={policies}

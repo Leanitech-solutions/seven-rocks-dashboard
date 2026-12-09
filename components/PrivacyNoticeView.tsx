@@ -111,7 +111,7 @@ const COPY: Record<'en' | 'de', NoticeCopy> = {
           'Personal data is retained no longer than strictly necessary for the purposes collected or statutory Austrian retention mandates:',
         ],
         bullets: [
-          'Passport & Identity Verification Media: Automated purge within 48 hours after residency verification completion (or upon earlier administrative clearance/erasure).',
+          'Passport & Identity Verification Media: Automated purge within 48 hours after document upload (or immediately upon earlier administrative verification/erasure).',
           'Operational Residency, Handover Photos & Portal Records (Maintenance, Housekeeping, Add-Ons, Inspection Photos, Notifications): Retained during active occupancy and scheduled for anonymization/erasure 30 to 90 days after verified check-out.',
           'Data Retention & Post-Checkout Anonymization Links: Cryptographic preference tokens expire automatically 100 days after check-out and are restricted to checked-out tenancies.',
           'Accounting Invoices & Payment Records (§ 132 BAO / §§ 190, 212 UGB; Art. 17(3)(b) GDPR): Retained for the mandatory Austrian statutory period of 7 years following the end of the respective calendar year. Settled fiscal invoices cannot be deleted before expiry of this 7-year retention period; upon resident erasure, portal credentials and operational PII are anonymized/erased while statutory invoice ledgers remain archived strictly as required by tax law.',
@@ -223,7 +223,7 @@ const COPY: Record<'en' | 'de', NoticeCopy> = {
           'Personenbezogene Daten werden nur so lange gespeichert, wie dies für den jeweiligen Verarbeitungszweck oder aufgrund gesetzlicher Aufbewahrungspflichten erforderlich ist:',
         ],
         bullets: [
-          'Ausweis- & Reisepass-Kopien: Automatisierte bzw. gezielte Löschung innerhalb von 48 Stunden nach abgeschlossener Identitätsprüfung bzw. auf vorheriges Löschbegehren.',
+          'Ausweis- & Reisepass-Kopien: Automatisierte Löschung innerhalb von 48 Stunden nach Dokumenten-Upload bzw. unmittelbar bei früherer Identitätsprüfung oder Löschung.',
           'Laufende Bewohner-, Übergabefoto- & Portaldaten (Wartungs-, Reinigungs-, Zusatzleistungs-, Inspektionsfoto- und Benachrichtigungsdaten): Speicherung während des laufenden Mietverhältnisses sowie Anonymisierung bzw. Löschung innerhalb von 30 bis 90 Tagen nach verifiziertem Auszug.',
           'Aufbewahrungs-Präferenz-Links nach Auszug: Kryptografische Token verfallen automatisch 100 Tage nach Auszug und sind strikt auf ausgezogene Mietverhältnisse (checked_out) beschränkt.',
           'Rechnungen & steuerliche Buchhaltungsbelege (§ 132 BAO / §§ 190, 212 UGB; Art. 17 Abs. 3 lit. b DSGVO): Gesetzliche Aufbewahrungsfrist von 7 Jahren ab Ende des jeweiligen Kalenderjahres. Bezahlte steuerrelevante Rechnungen sind vor Ablauf dieser 7-Jahres-Frist gegen Löschung gesperrt; bei vorzeitiger Portal-Löschung werden Zugangs- und Profildaten entfernt bzw. anonymisiert, während gesetzliche Buchhaltungsbelege ausschließlich zur Fristwahrung archiviert bleiben.',

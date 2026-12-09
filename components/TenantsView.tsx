@@ -50,7 +50,7 @@ import {
 } from 'lucide-react';
 import { Tenant, ContractExtensionRequest, Invoice, SupportTicket, TenantVerificationChecklist } from '../types';
 import { FEATURES } from '../lib/features';
-import { PII_WIPED_LABEL, isPiiOlderThan48Hours, getTenantPiiInfo } from '../lib/pii';
+import { PII_WIPED_LABEL, isPiiOlderThan48Hours, getTenantPiiInfo, isIdentityDocName } from '../lib/pii';
 import CsvExportModal from './CsvExportModal';
 
 interface TenantsViewProps {
@@ -586,11 +586,18 @@ export default function TenantsView({
           `Admin uploaded lease contract "${originalName}" (${sizeStr}) for resident ${selectedTenant.name}.`
         );
       } else if (uploadDocType === 'id') {
+        const nowIso = new Date().toISOString();
         const updated: Tenant = {
           ...selectedTenant,
           idDocumentUrl: fileUrl,
           idDocumentDownloadUrl: downloadUrl,
-          idDocumentVerified: undefined
+          idUploadedAt: nowIso,
+          idVerificationStatus: 'pending',
+          idDocumentVerified: undefined,
+          piiReviewed: false,
+          piiReviewedAt: undefined,
+          piiWipedAt: undefined,
+          isPiiWiped: false
         };
         onUpdateTenant(updated);
         showToast(`Uploaded ID document "${originalName}" successfully.`, 'success');
@@ -600,18 +607,31 @@ export default function TenantsView({
           `Admin uploaded ID document "${originalName}" (${sizeStr}) for resident ${selectedTenant.name}.`
         );
       } else {
+        const nowIso = new Date().toISOString();
         const newDoc = {
           name: originalName,
           uploadedAt: uploadDate,
+          uploadedAtIso: nowIso,
           size: sizeStr,
           url: fileUrl,
           downloadUrl,
           fileType: result.type || file.type
         };
         const currentDocs = selectedTenant.additionalDocs || [];
+        const isIdentityUpload = isIdentityDocName(originalName);
         const updated: Tenant = {
           ...selectedTenant,
-          additionalDocs: [...currentDocs, newDoc]
+          additionalDocs: [...currentDocs, newDoc],
+          ...(isIdentityUpload
+            ? {
+                idUploadedAt: nowIso,
+                idVerificationStatus: 'pending' as const,
+                piiReviewed: false,
+                piiReviewedAt: undefined,
+                piiWipedAt: undefined,
+                isPiiWiped: false
+              }
+            : {})
         };
         onUpdateTenant(updated);
         showToast(`Uploaded compliance document "${originalName}" successfully.`, 'success');
@@ -3422,7 +3442,7 @@ export default function TenantsView({
                           <div className="inline-block bg-white p-3 rounded-xl border border-slate-200 text-[10px] text-slate-600 font-mono text-left space-y-1 shadow-2xs">
                             <div>Resident: <strong className="text-slate-900">{selectedTenant.name}</strong></div>
                             <div>Compliance Status: <span className="text-emerald-700 font-bold">Reviewed ✅</span></div>
-                            <div>Data Retention: <span className="text-slate-700">Wiped within 48h of registration</span></div>
+                            <div>Data Retention: <span className="text-slate-700">Wiped within 48h of upload</span></div>
                           </div>
                         </div>
 
@@ -3803,7 +3823,7 @@ export default function TenantsView({
                           }
                           const updated: Tenant = {
                             ...selectedTenant,
-                            ...(activePreviewDoc.docType === 'id' ? { idDocumentVerified: false } : {}),
+                            ...(activePreviewDoc.docType === 'id' ? { idDocumentVerified: false, idVerificationStatus: 'rejected' as const } : {}),
                             ...(activePreviewDoc.docType === 'contract' ? { contractVerified: false } : {})
                           };
                           onUpdateTenant(updated);

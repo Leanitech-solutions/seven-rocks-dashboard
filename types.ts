@@ -30,6 +30,7 @@ export interface Tenant {
   contractLengthMonths: number; // calculated contract length
   idDocumentUrl: string; // document URL or filename
   idDocumentDownloadUrl?: string; // Cloudinary fl_attachment URL for download
+  idUploadedAt?: string; // ISO timestamp when government ID/PII document was uploaded
   contractFileName?: string; // uploaded contract file display name
   contractUrl?: string; // uploaded contract file URL or data URL
   contractDownloadUrl?: string; // Cloudinary fl_attachment URL for download
@@ -47,7 +48,7 @@ export interface Tenant {
   piiWipedAt?: string;
   isPiiWiped?: boolean;
   contractVerified?: boolean;
-  additionalDocs?: { name: string; uploadedAt: string; size?: string; url?: string; downloadUrl?: string; fileType?: string }[];
+  additionalDocs?: { name: string; uploadedAt: string; uploadedAtIso?: string; size?: string; url?: string; downloadUrl?: string; fileType?: string; wiped?: boolean; status?: string }[];
   propertyType?: PropertyType | string;
   propertyLocation?: string;
   checkInImages?: string[]; // check-in inspection images (data URLs or remote URLs)

@@ -24,6 +24,7 @@ function mapTenant(t: any): Tenant {
     contractEndDate: t.leaseEnd || t.contractEndDate || '',
     contractLengthMonths: t.contractLengthMonths || 6,
     idDocumentUrl: t.idDocumentUrl || t.id_document_url || '',
+    idUploadedAt: t.idUploadedAt || t.id_uploaded_at || undefined,
     idVerificationStatus: (t.idVerificationStatus || t.id_verification_status || 'pending') as any,
     idDocumentVerified: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified' || t.id_verification_status === 'reviewed' || t.id_verification_status === 'verified' || t.idDocumentVerified === true,
     piiReviewed: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified' || t.piiReviewed === true,
@@ -394,6 +395,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         depositAmount: updated.depositAmount,
         depositStatus: updated.depositStatus,
         idDocumentUrl: updated.idDocumentUrl,
+        ...(updated.idUploadedAt ? { idUploadedAt: updated.idUploadedAt } : {}),
         contractUrl: updated.contractUrl || updated.contractFileName || null,
         contractVerified: updated.contractVerified,
         additionalDocs: updated.additionalDocs || [],
@@ -414,7 +416,14 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           updated.status === 'Checked-In' ? 'active'
           : updated.status === 'Checked-Out' ? 'checked_out'
           : 'pending',
-        idVerificationStatus: updated.idDocumentVerified ? 'verified' : 'pending',
+        idVerificationStatus:
+          updated.idVerificationStatus === 'rejected'
+            ? 'rejected'
+            : updated.idDocumentVerified
+            ? 'verified'
+            : updated.idVerificationStatus === 'reviewed'
+            ? 'reviewed'
+            : 'pending',
       };
 
       const res = await fetch(`/api/tenants/${updated.id}`, {

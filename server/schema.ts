@@ -37,6 +37,7 @@ export const tenants = pgTable("tenants", {
   status: text("status").default("pending"), // pending, active, checked_out
   idVerificationStatus: text("id_verification_status").default("pending"), // pending, verified, reviewed, rejected
   idDocumentUrl: text("id_document_url"),
+  idUploadedAt: timestamp("id_uploaded_at"),
   piiReviewedAt: timestamp("pii_reviewed_at"),
   piiWipedAt: timestamp("pii_wiped_at"),
   contractUrl: text("contract_url"),

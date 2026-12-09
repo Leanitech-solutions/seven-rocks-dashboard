@@ -1,4 +1,4 @@
-import { useState, FormEvent, useEffect, useMemo } from 'react';
+import { useState, FormEvent, ChangeEvent, useEffect, useMemo, useRef } from 'react';
 import { useToast } from '../lib/useToast';
 import { useDialog } from '../lib/useDialog';
 import { formatId } from '../lib/formatId';
@@ -37,10 +37,12 @@ import {
   Eye,
   Printer,
   Download,
-  ExternalLink
+  ExternalLink,
+  Upload,
+  Loader2
 } from 'lucide-react';
 import { OFFICIAL_COMPANY_DETAILS } from './DocumentGeneratorView';
-import { PII_WIPED_LABEL, getTenantPiiInfo } from '../lib/pii';
+import { PII_WIPED_LABEL, canResidentUploadIdentity, getTenantPiiInfo } from '../lib/pii';
 
 const ICON_MAP = {
   Dumbbell,
@@ -126,6 +128,9 @@ export default function ResidentPortal({
   const [activePolicyCategory, setActivePolicyCategory] = useState<'all' | 'house_rules' | 'billing' | 'checkin_checkout' | 'legal'>('all');
   const [expandedPolicyId, setExpandedPolicyId] = useState<string | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
+  const [isUploadingIdentity, setIsUploadingIdentity] = useState(false);
+  const [identityUploadError, setIdentityUploadError] = useState<string | null>(null);
+  const identityFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleDownloadPersonalData = async () => {
     try {
@@ -497,6 +502,135 @@ export default function ResidentPortal({
 
   // Filter datasets belonging to this tenant
   const piiInfo = useMemo(() => getTenantPiiInfo(tenant), [tenant]);
+  const hasActiveIdentityDoc = Boolean(tenant.idDocumentUrl && tenant.idDocumentUrl !== PII_WIPED_LABEL);
+  const canUploadIdentity = useMemo(() => canResidentUploadIdentity(tenant), [tenant]);
+
+  const openIdentityPreview = () => {
+    if (!hasActiveIdentityDoc) return;
+    let fileName = 'Official_Identity_Document';
+    if (tenant.idDocumentUrl.includes('name=')) {
+      try {
+        const parsed = new URL(tenant.idDocumentUrl, 'http://localhost');
+        fileName = parsed.searchParams.get('name') || fileName;
+      } catch {}
+    }
+    setActivePreviewDoc({
+      fileName,
+      fileUrl: tenant.idDocumentUrl,
+      downloadUrl: tenant.idDocumentDownloadUrl || tenant.idDocumentUrl,
+      uploadedAt: tenant.idUploadedAt ? new Date(tenant.idUploadedAt).toLocaleDateString() : undefined,
+    });
+  };
+
+  const handleResidentIdentityFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIdentityUploadError(null);
+
+    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    const allowedExts = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp']);
+    if (!allowedExts.has(ext)) {
+      const msg = 'Unsupported format. Please upload a PDF, JPG, JPEG, PNG, or WEBP file.';
+      setIdentityUploadError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    if (file.size <= 0 || file.size > 25 * 1024 * 1024) {
+      const msg = 'File must be non-empty and under 25 MB.';
+      setIdentityUploadError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    try {
+      setIsUploadingIdentity(true);
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('category', 'identity');
+
+      const uploadRes = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const uploadData = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok || !uploadData?.url) {
+        throw new Error(uploadData?.error || 'Failed to upload identity file.');
+      }
+
+      const saveRes = await fetch('/api/me/tenant', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idDocumentUrl: uploadData.url }),
+      });
+      const saveData = await saveRes.json().catch(() => ({}));
+      if (!saveRes.ok || !saveData?.tenant) {
+        throw new Error(saveData?.error || 'Failed to save identity document.');
+      }
+
+      onUpdateTenant?.(saveData.tenant);
+      showToast('Identity document uploaded. 48-hour GDPR verification window started.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not upload identity document. Please try again.';
+      setIdentityUploadError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsUploadingIdentity(false);
+    }
+  };
+
+  const renderIdentityActionControls = (compactLabel?: string) => {
+    if (canUploadIdentity) {
+      return (
+        <button
+          type="button"
+          onClick={() => identityFileInputRef.current?.click()}
+          disabled={isUploadingIdentity}
+          className="px-3.5 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-xl transition-all cursor-pointer shadow-brand flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          {isUploadingIdentity ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>Uploading...</span>
+            </>
+          ) : (
+            <>
+              <Upload className="h-3.5 w-3.5" />
+              <span>{piiInfo.status === 'rejected' ? 'Re-upload ID' : compactLabel || 'Upload ID / Passport'}</span>
+            </>
+          )}
+        </button>
+      );
+    }
+
+    if (hasActiveIdentityDoc && !piiInfo.isReviewed) {
+      return (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openIdentityPreview}
+            className="px-3 py-1.5 bg-white hover:bg-brand-surface text-brand-dark border border-brand-border text-[11px] font-bold rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
+          >
+            <Eye className="h-3.5 w-3.5 text-brand-primary" />
+            <span>View</span>
+          </button>
+          <span className="px-2.5 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold rounded-lg flex items-center gap-1">
+            <Clock className="h-3 w-3 shrink-0" />
+            <span>{piiInfo.hoursRemaining}h Window</span>
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <span className="px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold rounded-lg flex items-center gap-1.5">
+        <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+        <span>Reviewed &amp; Wiped</span>
+      </span>
+    );
+  };
   const tenantAddOnRequests = addOnRequests.filter(r => r.tenantId === tenant.id || r.tenantName === tenant.name);
   const tenantHousekeepings = housekeepings.filter(h => h.tenantId === tenant.id || h.tenantName === tenant.name);
   const tenantTickets = tickets.filter(t => t.tenantId === tenant.id || t.tenantName === tenant.name);
@@ -626,6 +760,14 @@ export default function ResidentPortal({
 
   return (
     <div className="flex flex-col h-screen w-screen bg-brand-bg text-brand-dark overflow-hidden font-sans">
+      <input
+        ref={identityFileInputRef}
+        type="file"
+        accept=".pdf,.png,.jpg,.jpeg,.webp"
+        onChange={handleResidentIdentityFileChange}
+        className="hidden"
+        aria-label="Upload Official Government ID or Passport"
+      />
       {ToastElement}
       <DialogElement />
 
@@ -886,7 +1028,7 @@ export default function ResidentPortal({
                   </span>
                   <h3 className="text-2xl font-serif font-bold text-natural-dark-olive">Welcome to Seven Rocks, {tenant.name}</h3>
                   <p className="text-xs text-brand-secondary leading-relaxed max-w-xl font-medium">
-                    Your registration is complete. All passport &amp; personal identifiable information (PII) are reviewed by operations and securely wiped within 48 hours in compliance with GDPR regulations.
+                    Your registration is complete. All passport &amp; personal identifiable information (PII) are reviewed by operations and securely wiped within 48 hours of upload in compliance with GDPR regulations.
                     Our operations team is currently allocating your premium room and unit number.
                   </p>
                 </div>
@@ -894,88 +1036,183 @@ export default function ResidentPortal({
             </div>
 
             {/* Step Onboarding Tracker */}
-            <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6">
-              <h4 className="font-bold text-brand-dark text-xs uppercase tracking-widest border-b border-brand-border pb-3 font-serif italic">
-                Your Seven Rocks GmbH Onboarding Journey
-              </h4>
+            <div className="bg-white rounded-2xl border border-brand-border p-5 sm:p-6 shadow-xs space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-brand-border pb-3">
+                <h4 className="font-bold text-brand-dark text-xs uppercase tracking-widest font-serif italic">
+                  Your Seven Rocks GmbH Onboarding Journey
+                </h4>
+                <span className="text-[10px] font-semibold text-brand-stone">
+                  PDF, JPG, PNG or WEBP (max 25 MB) &bull; Auto-wiped within 48h of upload
+                </span>
+              </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-6 relative">
+              <div className="space-y-3">
                 {/* Step 1 */}
-                <div className="space-y-2">
-                  <div className="flex items-center space-x-2">
-                    <div className="h-6 w-6 rounded-full bg-brand-primary text-white flex items-center justify-center text-[10px] font-bold shadow-brand">
+                <div className="p-4 sm:p-5 rounded-xl border border-emerald-200 bg-emerald-50/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="h-8 w-8 rounded-full bg-brand-primary text-white flex items-center justify-center text-xs font-bold shadow-brand shrink-0">
                       ✓
                     </div>
-                    <span className="text-xs font-bold text-brand-dark">1. Apply Online</span>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs sm:text-sm font-bold text-brand-dark">1. Apply Online</span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase tracking-wider">
+                          Completed
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-brand-secondary leading-relaxed font-medium">
+                        Registration submitted and portal access credentials logged in system.
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-[10px] text-brand-secondary leading-relaxed font-medium">
-                    Contact credentials logged in system.
-                  </p>
+                  <div className="shrink-0 flex items-center sm:justify-end">
+                    <span className="px-3 py-1.5 bg-white text-emerald-800 border border-emerald-200 text-[10.5px] font-bold rounded-lg flex items-center gap-1.5">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      <span>Credentials Logged</span>
+                    </span>
+                  </div>
                 </div>
 
                 {/* Step 2: Identity Verification & PII Review */}
-                <div className="space-y-2">
-                  <div className="flex items-center space-x-2">
-                    <div className={`h-6 w-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                      piiInfo.isReviewed
-                        ? 'bg-brand-primary text-white shadow-brand'
-                        : tenant.idDocumentUrl
-                        ? 'bg-amber-500 text-white animate-pulse'
-                        : 'bg-brand-surface text-brand-stone border border-brand-border'
-                    }`}>
+                <div
+                  className={`p-4 sm:p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    piiInfo.isReviewed
+                      ? 'border-emerald-200 bg-emerald-50/30'
+                      : piiInfo.status === 'rejected'
+                      ? 'border-rose-300 bg-rose-50/40'
+                      : canUploadIdentity || hasActiveIdentityDoc
+                      ? 'border-amber-300 bg-amber-50/35'
+                      : 'border-brand-border bg-brand-bg/40'
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                        piiInfo.isReviewed
+                          ? 'bg-brand-primary text-white shadow-brand'
+                          : piiInfo.status === 'rejected'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-amber-500 text-white'
+                      }`}
+                    >
                       {piiInfo.isReviewed ? '✓' : '2'}
                     </div>
-                    <span className="text-xs font-bold text-brand-dark">2. Identity &amp; PII Review</span>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs sm:text-sm font-bold text-brand-dark">2. Identity &amp; PII Review</span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase tracking-wider ${
+                            piiInfo.isReviewed
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : piiInfo.status === 'rejected'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200'
+                              : hasActiveIdentityDoc
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-amber-50 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          {piiInfo.isReviewed
+                            ? 'Reviewed'
+                            : piiInfo.status === 'rejected'
+                            ? 'Flagged'
+                            : hasActiveIdentityDoc
+                            ? 'Under Review'
+                            : 'Action Required'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-brand-secondary leading-relaxed font-medium">
+                        {piiInfo.isReviewed
+                          ? 'Passport and PII reviewed. Document copy wiped within 48 hours of upload per GDPR privacy policy.'
+                          : piiInfo.status === 'rejected'
+                          ? 'Your previous identity upload was flagged as unclear or invalid. Please re-upload a clear passport or government ID scan.'
+                          : hasActiveIdentityDoc
+                          ? `Identity document awaiting operations review. Secure 48-hour auto-wipe window active (${piiInfo.hoursRemaining}h remaining).`
+                          : 'Upload your passport or government ID copy so compliance operations can verify your identity. Automatically wiped within 48 hours of upload.'}
+                      </p>
+                      {identityUploadError && (
+                        <p className="text-[11px] font-semibold text-rose-700 pt-0.5">{identityUploadError}</p>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${
-                      piiInfo.isReviewed
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : tenant.idDocumentUrl
-                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                        : 'bg-slate-100 text-slate-700 border border-slate-200'
-                    }`}>
-                      {piiInfo.isReviewed && <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />}
-                      <span>{piiInfo.isReviewed ? 'Reviewed' : tenant.idDocumentUrl ? 'Under Review' : 'Awaiting ID'}</span>
-                    </span>
+                  <div className="shrink-0 flex items-center sm:justify-end">
+                    {renderIdentityActionControls('Upload ID / Passport')}
                   </div>
-                  <p className="text-[10px] text-brand-secondary leading-relaxed font-medium">
-                    {piiInfo.isReviewed
-                      ? 'Passport and PII reviewed. Document copy wiped within 48 hours per GDPR privacy policy.'
-                      : tenant.idDocumentUrl
-                      ? `Identity document awaiting operations review. Secure 48-hour auto-wipe window active (${piiInfo.hoursRemaining}h remaining).`
-                      : 'No official ID on file. Management will coordinate identity verification directly with you.'}
-                  </p>
                 </div>
 
-                {/* Step 3 */}
-                <div className="space-y-2">
-                  <div className="flex items-center space-x-2">
-                    <div className="h-6 w-6 rounded-full bg-amber-500 text-white flex items-center justify-center text-[10px] font-bold animate-pulse">
+                {/* Step 3: Unit Assignment */}
+                <div
+                  className={`p-4 sm:p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    canUploadIdentity
+                      ? 'border-brand-border bg-brand-bg/40'
+                      : 'border-amber-200 bg-amber-50/25'
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                        canUploadIdentity
+                          ? 'bg-brand-surface text-brand-stone border border-brand-border'
+                          : 'bg-amber-500 text-white animate-pulse'
+                      }`}
+                    >
                       3
                     </div>
-                    <span className="text-xs font-bold text-brand-dark">3. Unit Assignment</span>
-                  </div>
-                  <p className="text-[10px] text-brand-secondary leading-relaxed font-medium">
-                    Awaiting staff to specify building & suite number.
-                  </p>
-                </div>
-
-                {/* Step 4 */}
-                <div className="space-y-2">
-                  <div className="flex items-center space-x-2">
-                    <div className="h-6 w-6 rounded-full bg-brand-surface text-brand-stone border border-brand-border flex items-center justify-center text-[10px] font-bold">
-                      4
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs sm:text-sm font-bold text-brand-dark">3. Unit Assignment</span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase tracking-wider ${
+                            canUploadIdentity
+                              ? 'bg-slate-100 text-slate-700 border-slate-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {canUploadIdentity ? 'Queued' : 'In Progress'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-brand-secondary leading-relaxed font-medium">
+                        {canUploadIdentity
+                          ? 'Operations will allocate your building and suite number once your identity document is submitted.'
+                          : 'Awaiting operations staff to assign your building and suite number.'}
+                      </p>
                     </div>
-                    <span className="text-xs font-bold text-brand-stone">
-                      {FEATURES.residentBilling ? '4. Pay Escrow' : '4. Check-in Verification'}
+                  </div>
+                  <div className="shrink-0 flex items-center sm:justify-end">
+                    <span className="px-3 py-1.5 bg-white text-brand-secondary border border-brand-border text-[10.5px] font-bold rounded-lg flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-brand-stone shrink-0" />
+                      <span>{canUploadIdentity ? 'After Step 2' : 'Operations Team'}</span>
                     </span>
                   </div>
-                  <p className="text-[10px] text-brand-stone leading-relaxed font-medium">
-                    {FEATURES.residentBilling 
-                      ? 'Settle move-in invoice and deposit to unlock smart-key.'
-                      : 'Front desk completes verification of credentials to unlock smart-key.'}
-                  </p>
+                </div>
+
+                {/* Step 4: Check-in Verification */}
+                <div className="p-4 sm:p-5 rounded-xl border border-brand-border bg-brand-bg/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="h-8 w-8 rounded-full bg-brand-surface text-brand-stone border border-brand-border flex items-center justify-center text-xs font-bold shrink-0">
+                      4
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs sm:text-sm font-bold text-brand-dark">
+                          {FEATURES.residentBilling ? '4. Pay Escrow' : '4. Check-in Verification'}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200 uppercase tracking-wider">
+                          Upcoming
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-brand-secondary leading-relaxed font-medium">
+                        {FEATURES.residentBilling
+                          ? 'Settle move-in invoice and deposit to unlock smart-key and portal services.'
+                          : 'Front desk completes check-in verification to unlock your smart-key and full portal access.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex items-center sm:justify-end">
+                    <span className="px-3 py-1.5 bg-white text-brand-stone border border-brand-border text-[10.5px] font-bold rounded-lg flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                      <span>Move-in Unlock</span>
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1332,7 +1569,11 @@ export default function ResidentPortal({
                   {/* Government ID & Passport Compliance Verification Record */}
                   <div className="space-y-2">
                     <span className="text-[11px] font-bold text-brand-stone uppercase tracking-wider block">Identity &amp; Passport Compliance Record</span>
-                    <div className="p-4 bg-brand-surface border border-brand-border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className={`p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs border ${
+                      piiInfo.status === 'rejected'
+                        ? 'bg-rose-50/40 border-rose-300'
+                        : 'bg-brand-surface border-brand-border'
+                    }`}>
                       <div className="flex items-center space-x-2.5 min-w-0">
                         <ShieldCheck className="h-5 w-5 text-brand-primary shrink-0" />
                         <div className="min-w-0">
@@ -1341,33 +1582,31 @@ export default function ResidentPortal({
                             <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${
                               piiInfo.isReviewed
                                 ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : tenant.idDocumentUrl
+                                : piiInfo.status === 'rejected'
+                                ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                                : hasActiveIdentityDoc
                                 ? 'bg-amber-50 text-amber-800 border border-amber-200'
                                 : 'bg-slate-100 text-slate-700 border border-slate-200'
                             }`}>
-                              {piiInfo.isReviewed ? 'Reviewed' : tenant.idDocumentUrl ? 'Under Review' : 'Not Uploaded'}
+                              {piiInfo.isReviewed ? 'Reviewed' : piiInfo.status === 'rejected' ? 'Flagged' : hasActiveIdentityDoc ? 'Under Review' : 'Not Uploaded'}
                             </span>
                           </div>
                           <p className="text-[10px] text-brand-stone mt-0.5 leading-relaxed">
                             {piiInfo.isReviewed
-                              ? 'Status: Reviewed. Sensitive passport & PII data wiped within 48 hours after registration per GDPR data minimization.'
-                              : tenant.idDocumentUrl
+                              ? 'Status: Reviewed. Sensitive passport & PII data wiped within 48 hours of upload per GDPR data minimization.'
+                              : piiInfo.status === 'rejected'
+                              ? 'Status: Flagged. Your uploaded ID was flagged during review. Please re-upload a clear passport or government ID (PDF, JPG, PNG, or WEBP; purged within 48 hours of upload).'
+                              : hasActiveIdentityDoc
                               ? `Status: Under Review. Identity document is being verified and will be automatically purged within 48 hours (${piiInfo.hoursRemaining}h remaining).`
-                              : 'No official identity document on file. Please provide your passport or government ID to your property manager for suite verification.'}
+                              : 'No official identity document on file. Upload your passport or government ID (PDF, JPG, PNG, or WEBP, max 25 MB) for compliance verification.'}
                           </p>
+                          {identityUploadError && (
+                            <p className="text-[10px] font-semibold text-rose-700 mt-1">{identityUploadError}</p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center space-x-2 shrink-0">
-                        <span className={`text-[10px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 shadow-2xs ${
-                          piiInfo.isReviewed
-                            ? 'text-emerald-800 bg-emerald-50 border border-emerald-200'
-                            : tenant.idDocumentUrl
-                            ? 'text-amber-800 bg-amber-50 border border-amber-200'
-                            : 'text-slate-700 bg-slate-100 border border-slate-200'
-                        }`}>
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>{piiInfo.isReviewed ? 'Reviewed' : tenant.idDocumentUrl ? 'Under Review' : 'Awaiting Upload'}</span>
-                        </span>
+                        {renderIdentityActionControls('Upload ID / Passport')}
                       </div>
                     </div>
                   </div>

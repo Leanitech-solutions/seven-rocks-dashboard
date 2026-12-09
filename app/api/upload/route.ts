@@ -17,6 +17,28 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ]);
+const IDENTITY_ALLOWED_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp']);
+const IDENTITY_ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+]);
+
+function resolveUploadFolder(category: string | null, sessionId: string): string {
+  if (category === 'check-in' || category === 'checkIn') {
+    return 'seven-rocks/tenant-docs/check-in';
+  }
+  if (category === 'check-out' || category === 'checkOut') {
+    return 'seven-rocks/tenant-docs/check-out';
+  }
+  if (category === 'identity') {
+    const safeUserId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `seven-rocks/tenant-docs/identity/${safeUserId}`;
+  }
+  return 'seven-rocks/tenant-docs';
+}
 
 function validateSvgContent(buffer: Buffer): string | null {
   const svgText = buffer.toString('utf8');
@@ -42,17 +64,23 @@ function validateSvgContent(buffer: Buffer): string | null {
   return null;
 }
 
-function validateFileUpload(filename: string, mimeType: string, buffer: Buffer): string | null {
+function validateFileUpload(filename: string, mimeType: string, buffer: Buffer, category?: string | null): string | null {
   const sizeBytes = buffer.length;
   if (sizeBytes <= 0) return 'Empty file cannot be uploaded';
   if (sizeBytes > MAX_UPLOAD_BYTES) return 'File exceeds maximum allowed size of 25 MB';
 
+  const isIdentity = category === 'identity';
+  const allowedExts = isIdentity ? IDENTITY_ALLOWED_EXTENSIONS : ALLOWED_EXTENSIONS;
+  const allowedMimes = isIdentity ? IDENTITY_ALLOWED_MIME_TYPES : ALLOWED_MIME_TYPES;
+
   const ext = path.extname(filename).toLowerCase();
-  if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
-    return `Unsupported file extension "${ext || 'none'}". Allowed: PDF, PNG, JPG, JPEG, WEBP, SVG, DOC, DOCX.`;
+  if (!ext || !allowedExts.has(ext)) {
+    return isIdentity
+      ? `Unsupported ID file extension "${ext || 'none'}". Allowed: PDF, PNG, JPG, JPEG, WEBP.`
+      : `Unsupported file extension "${ext || 'none'}". Allowed: PDF, PNG, JPG, JPEG, WEBP, SVG, DOC, DOCX.`;
   }
   const normalizedMime = mimeType.toLowerCase().split(';')[0].trim();
-  if (normalizedMime && normalizedMime !== 'application/octet-stream' && !ALLOWED_MIME_TYPES.has(normalizedMime)) {
+  if (normalizedMime && normalizedMime !== 'application/octet-stream' && !allowedMimes.has(normalizedMime)) {
     return `Unsupported file MIME type "${normalizedMime}".`;
   }
   if (ext === '.svg' || normalizedMime === 'image/svg+xml') {
@@ -146,18 +174,13 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'No file provided in form data' }, { status: 400 });
       }
 
-      let folder = 'seven-rocks/tenant-docs';
-      if (category === 'check-in' || category === 'checkIn') {
-        folder = 'seven-rocks/tenant-docs/check-in';
-      } else if (category === 'check-out' || category === 'checkOut') {
-        folder = 'seven-rocks/tenant-docs/check-out';
-      }
+      const folder = resolveUploadFolder(category, auth.session.id);
 
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
       const mimeType = file.type || 'application/octet-stream';
 
-      const validationError = validateFileUpload(file.name, mimeType, buffer);
+      const validationError = validateFileUpload(file.name, mimeType, buffer, category);
       if (validationError) {
         return NextResponse.json({ error: validationError }, { status: 400 });
       }
@@ -177,12 +200,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'dataUrl is required for JSON upload' }, { status: 400 });
       }
 
-      let folder = 'seven-rocks/tenant-docs';
-      if (category === 'check-in' || category === 'checkIn') {
-        folder = 'seven-rocks/tenant-docs/check-in';
-      } else if (category === 'check-out' || category === 'checkOut') {
-        folder = 'seven-rocks/tenant-docs/check-out';
-      }
+      const folder = resolveUploadFolder(category ?? null, auth.session.id);
 
       const matches = dataUrl.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
       const mimeType = rawMime || (matches ? matches[1] : 'application/octet-stream');
@@ -190,7 +208,7 @@ export async function POST(req: Request) {
       const buffer = Buffer.from(base64Data, 'base64');
 
       const originalName = filename || 'document.pdf';
-      const validationError = validateFileUpload(originalName, mimeType, buffer);
+      const validationError = validateFileUpload(originalName, mimeType, buffer, category ?? null);
       if (validationError) {
         return NextResponse.json({ error: validationError }, { status: 400 });
       }

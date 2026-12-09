@@ -2,10 +2,10 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { tenants } from '../../../server/schema';
 import bcrypt from 'bcryptjs';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, or, sql } from 'drizzle-orm';
 import { sendTenantOnboardingEmail } from '../../../lib/email';
 import crypto from 'crypto';
-import { sanitizeTenantPii, PII_WIPED_LABEL, isPiiOlderThan48Hours } from '../../../lib/pii';
+import { sanitizeTenantPii, PII_WIPED_LABEL, isIdentityDocName } from '../../../lib/pii';
 
 import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
 import { validatePasswordStrength } from '../../../lib/passwordPolicy';
@@ -16,7 +16,8 @@ export async function GET() {
   const auth = await requireRoles(STAFF_ROLES);
   if (auth.error) return auth.error;
 
-  // Auto-enforce 48h PII wipe in DB and Cloudinary for any records older than 48h not wiped yet
+  // Auto-enforce 48h PII wipe in DB and Cloudinary for records >= 48h after ID upload
+  // (falling back to createdAt only for legacy records without id_uploaded_at).
   try {
     const expiredCutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
     const expiredRows = await db
@@ -24,19 +25,33 @@ export async function GET() {
       .from(tenants)
       .where(
         and(
-          sql`${tenants.createdAt} <= ${expiredCutoff}`,
-          sql`${tenants.idDocumentUrl} IS NOT NULL`,
-          sql`${tenants.idDocumentUrl} != ${PII_WIPED_LABEL}`,
-          sql`${tenants.idDocumentUrl} != ''`
+          sql`COALESCE(${tenants.idUploadedAt}, ${tenants.createdAt}) <= ${expiredCutoff}`,
+          or(
+            and(
+              sql`${tenants.idDocumentUrl} IS NOT NULL`,
+              sql`${tenants.idDocumentUrl} != ${PII_WIPED_LABEL}`,
+              sql`${tenants.idDocumentUrl} != ''`
+            ),
+            sql`${tenants.idUploadedAt} IS NOT NULL`
+          )
         )
       );
 
     for (const row of expiredRows) {
+      const hasUnwipedIdDoc = Boolean(row.idDocumentUrl && row.idDocumentUrl !== PII_WIPED_LABEL);
+      const rawDocs = Array.isArray(row.additionalDocs) ? row.additionalDocs : [];
+      const hasUnwipedIdentityAdditionalDoc = rawDocs.some(
+        (d: any) => d && typeof d === 'object' && !d.wiped && Boolean(d.url) && isIdentityDocName(d.name || '')
+      );
+      if (!hasUnwipedIdDoc && !hasUnwipedIdentityAdditionalDoc) {
+        continue;
+      }
+
       const { sanitizedAdditionalDocs } = await wipeIdentityAssetsOnly(row);
       await db
         .update(tenants)
         .set({
-          idDocumentUrl: PII_WIPED_LABEL,
+          ...(hasUnwipedIdDoc ? { idDocumentUrl: PII_WIPED_LABEL } : {}),
           idVerificationStatus: 'reviewed',
           additionalDocs: sanitizedAdditionalDocs,
           piiWipedAt: row.piiWipedAt || new Date(),
@@ -92,6 +107,14 @@ export async function POST(req: Request) {
     data.onboardingTokenExpiresAt = expiresAt;
     data.onboardingCompleted = false;
     data.propertyLocation = 'Seven Rocks';
+
+    if (data.idUploadedAt && typeof data.idUploadedAt === 'string') {
+      const parsed = new Date(data.idUploadedAt);
+      data.idUploadedAt = isNaN(parsed.getTime()) ? undefined : parsed;
+    }
+    if (data.idDocumentUrl && data.idDocumentUrl !== PII_WIPED_LABEL && !data.idUploadedAt) {
+      data.idUploadedAt = new Date();
+    }
 
     const res = await db.insert(tenants).values(data).returning();
     const createdTenant = res[0];
