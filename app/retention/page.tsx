@@ -15,6 +15,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { LegalFooter } from '../../components/LegalFooter';
+import HelpTooltip from '../../components/HelpTooltip';
 
 interface TenantRetentionData {
   id: string;
@@ -158,9 +159,17 @@ function RetentionPageContent() {
       <div className="max-w-xl mx-auto space-y-6">
         {/* Brand Header */}
         <div className="text-center space-y-2">
-          <h1 className="text-2xl font-black font-serif tracking-tight text-[#3C3C2A] uppercase">
-            Seven Rocks
-          </h1>
+          <div className="inline-flex items-center justify-center gap-2">
+            <h1 className="text-2xl font-black font-serif tracking-tight text-[#3C3C2A] uppercase">
+              Seven Rocks
+            </h1>
+            <HelpTooltip
+              title="Post Check-Out GDPR Retention"
+              description="Checked-out residents can choose 30 or 90 days before non-financial operational data and ID/handover uploads are permanently wiped."
+              docId="resident-support-gdpr"
+              context="resident"
+            />
+          </div>
           <p className="text-xs font-mono text-stone-500 uppercase tracking-widest">
             Privacy Governance &bull; Post Check-Out Data Retention
           </p>

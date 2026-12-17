@@ -35,6 +35,8 @@ export interface CsvExportModalProps {
   onClose: () => void;
   initialDataset?: ExportDatasetType;
   invoices?: Invoice[];
+  filteredInvoices?: Invoice[];
+  filteredDeskLogs?: Invoice[];
   tenants?: Tenant[];
   addOnRequests?: AddOnRequest[];
   housekeepings?: HousekeepingRequest[];
@@ -87,6 +89,8 @@ export default function CsvExportModal({
   onClose,
   initialDataset = 'invoices',
   invoices = [],
+  filteredInvoices,
+  filteredDeskLogs,
   tenants = [],
   addOnRequests = [],
   housekeepings = [],
@@ -94,13 +98,18 @@ export default function CsvExportModal({
   onAddActivity
 }: CsvExportModalProps) {
   const [selectedDataset, setSelectedDataset] = useState<ExportDatasetType>(initialDataset);
+  const [matchScreenFilters, setMatchScreenFilters] = useState<boolean>(false);
 
   // Sync initial dataset when modal opens with a specific dataset
   React.useEffect(() => {
     if (isOpen && initialDataset) {
       setSelectedDataset(initialDataset);
+      setMatchScreenFilters(
+        (initialDataset === 'invoices' && Array.isArray(filteredInvoices)) ||
+        (initialDataset === 'desk_settlement' && Array.isArray(filteredDeskLogs))
+      );
     }
-  }, [isOpen, initialDataset]);
+  }, [isOpen, initialDataset, filteredInvoices, filteredDeskLogs]);
 
   // Current date defaults
   const now = new Date();
@@ -187,8 +196,8 @@ export default function CsvExportModal({
         title: 'Invoices & Financial Report',
         description: 'Tenant billing ledger, base rent, surcharge, add-ons, VAT splits, and payment status.',
         icon: Receipt,
-        records: invoices.filter(inv => {
-          if (filterMode === 'all') return true;
+        records: (matchScreenFilters && Array.isArray(filteredInvoices) ? filteredInvoices : invoices).filter(inv => {
+          if (filterMode === 'all' || matchScreenFilters) return true;
           const d = extractDateOnly(inv.date) || extractDateOnly(inv.dueDate);
           return d ? d >= startDate && d <= endDate : false;
         }),
@@ -199,13 +208,15 @@ export default function CsvExportModal({
         title: 'Desk Settlement Log',
         description: 'Physical front desk payment receipts (Cash, Terminal Card, Desk settlements).',
         icon: Receipt,
-        records: invoices
-          .filter(inv => inv.paymentChannel === 'Desk' || inv.status === 'Paid')
-          .filter(inv => {
-            if (filterMode === 'all') return true;
-            const d = extractDateOnly(inv.date) || extractDateOnly(inv.dueDate);
-            return d ? d >= startDate && d <= endDate : false;
-          }),
+        records: (
+          matchScreenFilters && Array.isArray(filteredDeskLogs)
+            ? filteredDeskLogs
+            : invoices.filter(inv => inv.status === 'Paid' && inv.paymentChannel !== 'Online')
+        ).filter(inv => {
+          if (filterMode === 'all' || matchScreenFilters) return true;
+          const d = extractDateOnly(inv.paymentDate) || extractDateOnly(inv.date) || extractDateOnly(inv.dueDate);
+          return d ? d >= startDate && d <= endDate : false;
+        }),
         getTotalAmount: (recs: Invoice[]) => recs.reduce((sum, i) => sum + (i.totalAmount || 0), 0)
       },
       tenants: {
@@ -366,10 +377,10 @@ export default function CsvExportModal({
           inv.tenantName,
           inv.roomNumber,
           inv.building,
-          inv.date,
+          inv.paymentDate || inv.date,
           (inv.totalAmount ?? 0).toFixed(2),
           inv.paymentMethod || 'Desk Cash / Terminal',
-          'Desk',
+          inv.paymentChannel || 'Desk',
           inv.status,
           inv.notes || ''
         ]);
@@ -522,7 +533,7 @@ export default function CsvExportModal({
           'Lease End Date',
           'Rent Received Status',
           'Security Deposit Status',
-          'Admin Fee Status',
+          'One-Time Admin Fee Status',
           'Departure Inspection Status',
           'Overall Verification Status'
         ];
@@ -664,6 +675,18 @@ export default function CsvExportModal({
                 </label>
 
                 {/* Filter Mode Buttons */}
+                {((selectedDataset === 'invoices' && Array.isArray(filteredInvoices)) ||
+                  (selectedDataset === 'desk_settlement' && Array.isArray(filteredDeskLogs))) && (
+                  <label className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-brand-dark bg-orange-50/60 border border-orange-200 px-3 py-2 rounded-xl cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={matchScreenFilters}
+                      onChange={(e) => setMatchScreenFilters(e.target.checked)}
+                      className="rounded border-brand-border text-natural-orange focus:ring-natural-orange accent-[#F27D26]"
+                    />
+                    <span>Match current on-screen table filters &amp; search</span>
+                  </label>
+                )}
                 <div className="grid grid-cols-4 gap-1 p-1 bg-brand-surface rounded-xl border border-brand-border text-xs font-semibold">
                   <button
                     type="button"

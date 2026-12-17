@@ -11,22 +11,27 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const { id } = await params;
     const body = await req.json();
-    const updated = await db.update(addOnServices)
-      .set({
-        name: body.name,
-        description: body.description,
-        price: body.price,
-        priceLabel: body.priceLabel,
-        type: body.type,
-        category: body.category,
-        iconName: body.iconName,
-        badge: body.badge !== undefined ? body.badge : undefined,
-        options: body.options !== undefined ? body.options : undefined,
-        recurring: body.recurring !== undefined ? body.recurring : undefined,
-        updatedAt: new Date(),
-      })
+    const updatePayload: Record<string, any> = { updatedAt: new Date() };
+    if (body.name !== undefined) updatePayload.name = body.name;
+    if (body.description !== undefined) updatePayload.description = body.description;
+    if (body.price !== undefined) updatePayload.price = String(body.price);
+    if (body.priceLabel !== undefined) updatePayload.priceLabel = body.priceLabel;
+    if (body.type !== undefined) updatePayload.type = body.type;
+    if (body.category !== undefined) updatePayload.category = body.category;
+    if (body.iconName !== undefined) updatePayload.iconName = body.iconName;
+    if (body.badge !== undefined) updatePayload.badge = body.badge;
+    if (body.options !== undefined) updatePayload.options = body.options;
+    if (body.recurring !== undefined) updatePayload.recurring = body.recurring;
+    if (body.isActive !== undefined) updatePayload.isActive = Boolean(body.isActive);
+
+    const updated = await db
+      .update(addOnServices)
+      .set(updatePayload)
       .where(eq(addOnServices.id, id))
       .returning();
+    if (!updated.length) {
+      return NextResponse.json({ error: 'Add-on service not found' }, { status: 404 });
+    }
     return NextResponse.json(updated[0]);
   } catch (error) {
     console.error('Error updating service:', error);

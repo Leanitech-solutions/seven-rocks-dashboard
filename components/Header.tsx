@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect } from 'react';
-import { Search, Calendar, ShieldCheck, HelpCircle, Menu, Download } from 'lucide-react';
+import Link from 'next/link';
+import { Search, Calendar, ShieldCheck, HelpCircle, Menu, Download, BookOpen } from 'lucide-react';
 
 interface HeaderProps {
   title: string;
@@ -88,6 +89,16 @@ export default function Header({ title, searchTerm, setSearchTerm, onOpenFaq, on
             <span className="hidden sm:inline">Export CSV</span>
           </button>
         )}
+
+        {/* App Usage Guide Quick Link */}
+        <Link
+          href="/dashboard/docs"
+          className="flex items-center space-x-1 px-2.5 py-1.5 md:px-3 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-primary rounded-lg text-[10px] md:text-xs font-semibold transition-colors shrink-0"
+          title="Open Seven Rocks Interactive Usage Guide & Feature Documentation"
+        >
+          <BookOpen className="h-3.5 w-3.5 text-brand-primary" />
+          <span className="hidden sm:inline">App Guide</span>
+        </Link>
 
         {/* FAQ Quick Link */}
         <button

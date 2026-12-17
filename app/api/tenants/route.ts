@@ -2,18 +2,23 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { tenants } from '../../../server/schema';
 import bcrypt from 'bcryptjs';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, or, desc, sql } from 'drizzle-orm';
 import { sendTenantOnboardingEmail } from '../../../lib/email';
 import crypto from 'crypto';
-import { sanitizeTenantPii, PII_WIPED_LABEL, isIdentityDocName } from '../../../lib/pii';
+import {
+  sanitizeTenantPii,
+  stripDisallowedTenantWriteFields,
+  PII_WIPED_LABEL,
+  isIdentityDocName,
+} from '../../../lib/pii';
 
-import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
+import { ADMIN_ROLES, requireRoles } from '../../../lib/apiAuth';
 import { validatePasswordStrength } from '../../../lib/passwordPolicy';
 import { wipeIdentityAssetsOnly } from '../../../lib/erasure';
 import { getAppBaseUrl } from '../../../lib/appUrl';
 
 export async function GET() {
-  const auth = await requireRoles(STAFF_ROLES);
+  const auth = await requireRoles(ADMIN_ROLES);
   if (auth.error) return auth.error;
 
   // Auto-enforce 48h PII wipe in DB and Cloudinary for records >= 48h after ID upload
@@ -62,17 +67,18 @@ export async function GET() {
     console.error('Error auto-wiping expired tenant PII:', err);
   }
 
-  const allTenants = await db.select().from(tenants);
+  const allTenants = await db.select().from(tenants).orderBy(desc(tenants.createdAt));
   const sanitizedTenants = allTenants.map(t => sanitizeTenantPii(t));
   return NextResponse.json(sanitizedTenants);
 }
 
 export async function POST(req: Request) {
   try {
-    const auth = await requireRoles(STAFF_ROLES);
+    const auth = await requireRoles(ADMIN_ROLES);
     if (auth.error) return auth.error;
 
-    const data = await req.json();
+    const rawData = await req.json();
+    const data: Record<string, any> = stripDisallowedTenantWriteFields(rawData);
 
     if (!data.email) {
       return NextResponse.json({ error: 'Email address is required' }, { status: 400 });
@@ -116,12 +122,11 @@ export async function POST(req: Request) {
       data.idUploadedAt = new Date();
     }
 
-    const res = await db.insert(tenants).values(data).returning();
+    const res = await db.insert(tenants).values(data as typeof tenants.$inferInsert).returning();
     const createdTenant = res[0];
 
     const onboardingUrl = `${getAppBaseUrl(req)}/onboard?token=${token}`;
 
-    // Send onboarding email — fail loudly if delivery fails
     const emailResult = await sendTenantOnboardingEmail({
       toEmail: createdTenant.email,
       tenantName: createdTenant.fullName,
@@ -130,15 +135,16 @@ export async function POST(req: Request) {
     });
 
     if (!emailResult.success) {
-      console.error(`Email delivery failed for ${createdTenant.email}:`, emailResult.error);
-      return NextResponse.json(
-        { error: `Tenant created but onboarding email failed to deliver: ${emailResult.error}` },
-        { status: 500 }
-      );
+      console.error(`Onboarding email delivery failed for ${createdTenant.email}:`, emailResult.error);
+      return NextResponse.json({
+        ...sanitizeTenantPii(createdTenant),
+        emailSent: false,
+        emailWarning: 'Tenant created, but onboarding email could not be delivered. Verify SMTP settings or resend later.',
+      });
     }
 
     return NextResponse.json({
-      ...createdTenant,
+      ...sanitizeTenantPii(createdTenant),
       emailSent: true,
     });
   } catch (error: any) {

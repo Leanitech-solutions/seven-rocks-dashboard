@@ -50,6 +50,7 @@ export default function DocumentGeneratorPage() {
       invoices={ctx.invoices}
       onCreateInvoice={ctx.onCreateInvoice}
       onSendInvoiceToTenant={ctx.onSendInvoiceToTenant}
+      onUpdateTenant={ctx.onUpdateTenant}
       onAddActivity={ctx.onAddActivity}
     />
   );

@@ -1,4 +1,5 @@
 import { useState, FormEvent } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
 import { useDialog } from '../lib/useDialog';
 import { 
@@ -67,14 +68,14 @@ export default function AddOnsView({
   };
   const { showToast, ToastElement } = useToast();
   const { confirmDialog, DialogElement } = useDialog();
-  const [activeCatalogTab, setActiveCatalogTab] = useState<'all' | 'fitness' | 'kits' | 'utilities' | 'other'>('all');
+  const [activeCatalogTab, setActiveCatalogTab] = useState<'all' | 'fitness' | 'kits' | 'mobility' | 'utilities' | 'other'>('all');
   const [requestsFilter, setRequestsFilter] = useState<'All' | 'Pending' | 'Approved' | 'Rejected'>('Pending');
   const [showExportModal, setShowExportModal] = useState(false);
 
   // Add Service Form states
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newCategory, setNewCategory] = useState<'fitness' | 'kits' | 'utilities' | 'other'>('other');
+  const [newCategory, setNewCategory] = useState<'fitness' | 'kits' | 'mobility' | 'utilities' | 'other'>('other');
   const [newIconName, setNewIconName] = useState<'Dumbbell' | 'Sparkles' | 'CookingPot' | 'WashingMachine' | 'Compass' | 'ShoppingBag'>('Compass');
   const [newPrice, setNewPrice] = useState('');
   const [newPriceVal, setNewPriceVal] = useState<number>(0);
@@ -86,7 +87,7 @@ export default function AddOnsView({
   // Edit Service Form states
   const [editingItem, setEditingItem] = useState<AddOnService | null>(null);
   const [editName, setEditName] = useState('');
-  const [editCategory, setEditCategory] = useState<'fitness' | 'kits' | 'utilities' | 'other'>('other');
+  const [editCategory, setEditCategory] = useState<'fitness' | 'kits' | 'mobility' | 'utilities' | 'other'>('other');
   const [editIconName, setEditIconName] = useState<'Dumbbell' | 'Sparkles' | 'CookingPot' | 'WashingMachine' | 'Compass' | 'ShoppingBag'>('Compass');
   const [editPrice, setEditPrice] = useState('');
   const [editPriceVal, setEditPriceVal] = useState<number>(0);
@@ -98,7 +99,7 @@ export default function AddOnsView({
   const openEditModal = (item: AddOnService) => {
     setEditingItem(item);
     setEditName(item.name);
-    setEditCategory(item.category);
+    setEditCategory((item.category as any) || 'other');
     setEditIconName(item.iconName);
     setEditPrice(item.price);
     setEditPriceVal(item.priceVal);
@@ -117,13 +118,16 @@ export default function AddOnsView({
     const options = editOptionsStr
       ? editOptionsStr.split(',').map(s => s.trim()).filter(Boolean)
       : [editPrice];
+    const parsedNum = editPrice.trim().toLowerCase() === 'price tbc'
+      ? 0
+      : (editPriceVal > 0 ? editPriceVal : parseFloat(editPrice.replace(/[^0-9.]/g, '')) || 0);
     const updated: AddOnService = {
       ...editingItem,
       name: editName,
       category: editCategory,
       iconName: editIconName,
       price: editPrice,
-      priceVal: editPriceVal || parseFloat(editPrice.replace(/[^0-9.]/g, '')) || 0,
+      priceVal: parsedNum,
       desc: editDesc,
       options,
       badge: editBadge.trim() || undefined,
@@ -132,6 +136,18 @@ export default function AddOnsView({
     if (onEditCatalogItem) await onEditCatalogItem(updated);
     setEditingItem(null);
     showToast(`"${editName}" updated successfully.`, 'success');
+  };
+
+  const handleToggleItemActive = async (item: AddOnService) => {
+    if (!onEditCatalogItem) return;
+    const nextActive = item.isActive === false;
+    await onEditCatalogItem({ ...item, isActive: nextActive });
+    showToast(
+      nextActive
+        ? `Activated "${item.name}" — now visible in Resident Portal.`
+        : `Paused "${item.name}" — hidden from Resident Portal.`,
+      'info'
+    );
   };
 
   const handleCreateService = (e: FormEvent) => {
@@ -144,18 +160,22 @@ export default function AddOnsView({
     const options = newOptionsStr
       ? newOptionsStr.split(',').map(s => s.trim()).filter(Boolean)
       : [newPrice];
+    const parsedNum = newPrice.trim().toLowerCase() === 'price tbc'
+      ? 0
+      : (newPriceVal > 0 ? newPriceVal : parseFloat(newPrice.replace(/[^0-9.]/g, '')) || 0);
 
     const newService: AddOnService = {
       id: `cat-custom-${Math.floor(1000 + Math.random() * 9000)}`,
       name: newName,
       category: newCategory,
       price: newPrice,
-      priceVal: newPriceVal || parseFloat(newPrice.replace(/[^0-9.]/g, '')) || 0,
+      priceVal: parsedNum,
       desc: newDesc || `${newName} premium Seven Rocks GmbH service.`,
       options,
       iconName: newIconName,
       badge: newBadge.trim() || undefined,
       recurring: newRecurring !== 'none' ? newRecurring : undefined,
+      isActive: true,
     };
 
     if (onAddCatalogItem) {
@@ -183,7 +203,37 @@ export default function AddOnsView({
 
   const filteredCatalog = CATALOG_ITEMS.filter(item => {
     if (activeCatalogTab === 'all') return true;
-    return item.category === activeCatalogTab;
+    const cat = (item.category || '').toLowerCase();
+    const name = (item.name || '').toLowerCase();
+    if (activeCatalogTab === 'fitness') {
+      return cat === 'fitness' || name.includes('fitness') || name.includes('wellness') || name.includes('gym');
+    }
+    if (activeCatalogTab === 'kits') {
+      return cat === 'kits' || cat.includes('kit') || name.includes('kit') || name.includes('textile') || name.includes('kitchen') || name.includes('linen');
+    }
+    if (activeCatalogTab === 'mobility') {
+      return cat === 'mobility' || name.includes('bike') || name.includes('bicycle') || name.includes('scooter') || name.includes('mobility');
+    }
+    if (activeCatalogTab === 'utilities') {
+      return cat === 'utilities' || name.includes('laundry') || name.includes('clean') || name.includes('utilit');
+    }
+    if (activeCatalogTab === 'other') {
+      return (
+        cat === 'other' ||
+        (!['fitness', 'kits', 'mobility', 'utilities'].includes(cat) &&
+          !name.includes('fitness') &&
+          !name.includes('wellness') &&
+          !name.includes('gym') &&
+          !name.includes('kit') &&
+          !name.includes('kitchen') &&
+          !name.includes('textile') &&
+          !name.includes('bike') &&
+          !name.includes('laundry') &&
+          !name.includes('clean') &&
+          !name.includes('utilit'))
+      );
+    }
+    return cat === activeCatalogTab;
   });
 
   const filteredRequests = addOnRequests.filter(req => {
@@ -264,7 +314,9 @@ export default function AddOnsView({
     if (tenant) {
       const formatStr = `${req.serviceName} (${req.priceDetails})`;
       if (!tenant.activeAddOns.includes(formatStr)) {
-        onUpdateTenant({ ...tenant, activeAddOns: [...tenant.activeAddOns, formatStr] });
+        void Promise.resolve(onUpdateTenant({ ...tenant, activeAddOns: [...tenant.activeAddOns, formatStr] })).catch((err: any) => {
+          showToast(err?.message || 'Failed to update resident add-ons.', 'error');
+        });
       }
     }
 
@@ -317,7 +369,15 @@ export default function AddOnsView({
             {/* Header / Filter */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
               <div>
-                <h4 className="font-bold text-brand-dark text-sm font-serif">Incoming Services Request Queue</h4>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-bold text-brand-dark text-sm font-serif">Incoming Services Request Queue</h4>
+                  <HelpTooltip
+                    title="Approving Add-On Requests"
+                    description="Review resident service requests here. Approving updates resident subscriptions automatically; residents expect 24-48h for activation."
+                    docId="staff-addons"
+                    context="staff"
+                  />
+                </div>
                 <p className="text-[10px] text-brand-stone font-medium">Review, approve, or reject customized resident add-on choices</p>
               </div>
 
@@ -504,7 +564,15 @@ export default function AddOnsView({
       <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-brand-border pb-4">
           <div>
-            <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Add-on Services Directory</h4>
+            <div className="flex items-center gap-2">
+              <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Add-on Services Directory</h4>
+              <HelpTooltip
+                title="Service Catalog Management"
+                description="Create new offerings, edit prices or recurring billing intervals, or Pause services to hide them from the resident catalog without deleting history."
+                docId="staff-addons"
+                context="staff"
+              />
+            </div>
             <p className="text-[10px] text-brand-stone font-medium">Verified pricing catalog and rental tiers for in-house staff consultation</p>
           </div>
 
@@ -522,6 +590,7 @@ export default function AddOnsView({
                 { id: 'all', label: 'All Services' },
                 { id: 'fitness', label: 'Fitness & Wellness' },
                 { id: 'kits', label: 'Equipment Kits' },
+                { id: 'mobility', label: 'Bike & Mobility' },
                 { id: 'utilities', label: 'Utilities & Laundry' },
                 { id: 'other', label: 'Specialty / Others' }
               ].map((tab) => (
@@ -576,6 +645,7 @@ export default function AddOnsView({
                 >
                   <option value="fitness">Fitness & Wellness</option>
                   <option value="kits">Equipment Kits</option>
+                  <option value="mobility">Bike & Mobility</option>
                   <option value="utilities">Utilities & Laundry</option>
                   <option value="other">Specialty / Others</option>
                 </select>
@@ -602,7 +672,7 @@ export default function AddOnsView({
                 <input
                   type="text"
                   required
-                  placeholder="e.g. €15/Day or €45/Mo"
+                  placeholder="e.g. €15/Day, €45/Mo, or Price TBC"
                   value={newPrice}
                   onChange={(e) => setNewPrice(e.target.value)}
                   className="w-full bg-white border border-brand-border rounded-lg p-2 font-medium text-brand-dark focus:outline-none"
@@ -610,12 +680,13 @@ export default function AddOnsView({
               </div>
 
               <div className="space-y-1">
-                <label className="block font-bold text-brand-stone">Price Value (€) *</label>
+                <label className="block font-bold text-brand-stone">Price Value (€)</label>
                 <input
                   type="number"
-                  required
-                  placeholder="e.g. 15"
-                  value={newPriceVal || ''}
+                  min={0}
+                  step="0.01"
+                  placeholder="0 if Price TBC"
+                  value={newPriceVal}
                   onChange={(e) => setNewPriceVal(parseFloat(e.target.value) || 0)}
                   className="w-full bg-white border border-brand-border rounded-lg p-2 font-medium text-brand-dark focus:outline-none"
                 />
@@ -704,7 +775,12 @@ export default function AddOnsView({
                     <div className="p-2 bg-brand-surface text-brand-primary rounded-lg border border-brand-border">
                       <IconComponent className="h-4 w-4" />
                     </div>
-                    <div className="flex items-center space-x-1.5">
+                    <div className="flex items-center space-x-1.5 flex-wrap justify-end">
+                      {item.isActive === false && (
+                        <span className="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 border border-slate-300 uppercase tracking-wider">
+                          Paused
+                        </span>
+                      )}
                       {item.recurring && item.recurring !== 'none' && (
                         <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 capitalize flex items-center gap-1">
                           <span>🔄</span> {item.recurring}
@@ -714,6 +790,20 @@ export default function AddOnsView({
                         <span className="text-[9px] font-extrabold bg-brand-primary text-white px-2 py-0.5 rounded-full uppercase tracking-wider">
                           {item.badge}
                         </span>
+                      )}
+                      {onEditCatalogItem && (
+                        <button
+                          type="button"
+                          title={item.isActive === false ? 'Activate Service (Show to Residents)' : 'Pause Service (Hide from Residents)'}
+                          onClick={() => handleToggleItemActive(item)}
+                          className={`px-2 py-0.5 rounded-lg text-[9px] font-bold border transition-colors cursor-pointer ${
+                            item.isActive === false
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                              : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                          }`}
+                        >
+                          {item.isActive === false ? 'Activate' : 'Pause'}
+                        </button>
                       )}
                       {onEditCatalogItem && (
                         <button
@@ -822,6 +912,7 @@ export default function AddOnsView({
                   className="w-full border border-brand-border rounded-xl px-3 py-2 bg-brand-bg text-brand-dark text-xs focus:outline-none focus:ring-1 focus:ring-brand-primary">
                   <option value="fitness">Fitness & Wellness</option>
                   <option value="kits">Equipment Kits</option>
+                  <option value="mobility">Bike & Mobility</option>
                   <option value="utilities">Utilities</option>
                   <option value="other">Other / Specialty</option>
                 </select>

@@ -5,6 +5,7 @@ import {
   canResidentUploadIdentity,
   getPiiHoursRemaining,
   getTenantPiiInfo,
+  hasRealIdentityDocument,
   isIdentityDocName,
   isOwnedResidentIdentityUrl,
   isPiiOlderThan48Hours,
@@ -193,5 +194,16 @@ describe('48-Hour PII Retention Based on Upload Time', () => {
         'user-abc-1'
       )
     ).toBe(false);
+  });
+
+  it('ignores empty or wiped tombstones when checking for real uploaded identity files', () => {
+    expect(hasRealIdentityDocument('')).toBe(false);
+    expect(hasRealIdentityDocument('   ')).toBe(false);
+    expect(hasRealIdentityDocument(null)).toBe(false);
+    expect(hasRealIdentityDocument(undefined)).toBe(false);
+    expect(hasRealIdentityDocument(PII_WIPED_LABEL)).toBe(false);
+    expect(
+      hasRealIdentityDocument('/api/docs/file?publicId=seven-rocks%2Ftenant-docs%2Fidentity%2Fu1%2Fid.pdf')
+    ).toBe(true);
   });
 });

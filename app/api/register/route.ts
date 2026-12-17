@@ -1,12 +1,20 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import { eq } from 'drizzle-orm';
 import { db } from '../../../server/db';
-import { activityLogs, tenants, users } from '../../../server/schema';
+import { activityLogs, appSettings, tenants, users } from '../../../server/schema';
 import { AuthSession, setAuthCookies } from '../../../lib/auth';
+import {
+  OAUTH_SIGNUP_COOKIE_NAME,
+  clearGoogleSignupCookie,
+  verifyGoogleSignupCookie,
+} from '../../../lib/googleOAuth';
 import { validatePasswordStrength } from '../../../lib/passwordPolicy';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '../../../lib/rateLimit';
+import { calculateLeaseMonths } from '../../../lib/dates';
+import { getDefaultMonthlyRentForPropertyType } from '../../../lib/formatId';
 
 const ALLOWED_PROPERTY_TYPES = new Set([
   'Small Studio 29m2',
@@ -38,6 +46,7 @@ export async function POST(req: Request) {
       leaseEnd,
       ageConfirmed,
       privacyAccepted,
+      googleSignup,
     } = body ?? {};
 
     if (!fullName || typeof fullName !== 'string' || fullName.trim().length < 2) {
@@ -66,9 +75,29 @@ export async function POST(req: Request) {
       );
     }
 
-    const passwordError = validatePasswordStrength(password);
-    if (passwordError) {
-      return NextResponse.json({ error: passwordError }, { status: 400 });
+    const cleanEmail = email.trim().toLowerCase();
+    const cookieStore = await cookies();
+    const verifiedGoogle = await verifyGoogleSignupCookie(
+      cookieStore.get(OAUTH_SIGNUP_COOKIE_NAME)?.value
+    );
+    const isVerifiedGoogleSignup = Boolean(verifiedGoogle && verifiedGoogle.email === cleanEmail);
+
+    let passwordHash: string | null = null;
+    if (typeof password === 'string' && password.length > 0) {
+      const passwordError = validatePasswordStrength(password);
+      if (passwordError) {
+        return NextResponse.json({ error: passwordError }, { status: 400 });
+      }
+      passwordHash = await bcrypt.hash(password, 10);
+    } else if (!isVerifiedGoogleSignup) {
+      return NextResponse.json(
+        {
+          error: googleSignup
+            ? 'Google sign-up verification expired or does not match your email. Please continue with Google again or set a password.'
+            : 'Please create a portal password (min. 10 characters with upper, lower, and a number).',
+        },
+        { status: 400 }
+      );
     }
 
     const startMs = Date.parse(String(leaseStart || ''));
@@ -80,7 +109,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const cleanEmail = email.trim().toLowerCase();
     const emailLimit = checkRateLimit(`register-email:${cleanEmail}`, 5, 15 * 60 * 1000);
     if (!emailLimit.allowed) {
       return rateLimitResponse(
@@ -101,17 +129,29 @@ export async function POST(req: Request) {
       );
     }
 
-    const leaseMonths = Math.max(1, Math.round((endMs - startMs) / (1000 * 60 * 60 * 24 * 30.4)));
-    const standardMonthlyRent = 1200;
-    const depositMultiplier = leaseMonths < 6 ? 1.5 : 2;
-    const serverDeposit = standardMonthlyRent * depositMultiplier;
+    const exactMonths = calculateLeaseMonths(String(leaseStart), String(leaseEnd));
+    try {
+      const settingsRows = await db.select({ lockSingleUseTermsTo6Months: appSettings.lockSingleUseTermsTo6Months }).from(appSettings).limit(1);
+      const lock6Months = settingsRows[0]?.lockSingleUseTermsTo6Months ?? true;
+      if (lock6Months && exactMonths < 6) {
+        return NextResponse.json(
+          { error: `Minimum lease stay is 6 months (selected: ${exactMonths} months). Please adjust your check-out date.` },
+          { status: 400 }
+        );
+      }
+    } catch {
+      // Proceed cleanly if app_settings cannot be read
+    }
 
+    const leaseMonths = Math.max(1, Math.round(exactMonths));
     const cleanPropertyType =
       typeof propertyType === 'string' && ALLOWED_PROPERTY_TYPES.has(propertyType.trim())
         ? propertyType.trim()
         : 'Small Studio 29m2';
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const standardMonthlyRent = getDefaultMonthlyRentForPropertyType(cleanPropertyType);
+    const depositMultiplier = exactMonths < 6 ? 1.5 : 2;
+    const serverDeposit = Math.round(standardMonthlyRent * depositMultiplier);
 
     const inserted = await db
       .insert(tenants)
@@ -149,7 +189,7 @@ export async function POST(req: Request) {
         type: 'tenant',
         user: cleanEmail,
         action: 'Self-Service Registration',
-        details: `New resident self-registered (${cleanPropertyType}, ${leaseMonths}mo) awaiting suite assignment.`,
+        details: `New resident self-registered${isVerifiedGoogleSignup && !passwordHash ? ' via Google OAuth2 (passwordless)' : ''} (${cleanPropertyType}, ${leaseMonths}mo) awaiting suite assignment.`,
       });
     } catch (logErr) {
       console.error('Failed to log self-registration:', logErr);
@@ -169,6 +209,7 @@ export async function POST(req: Request) {
     });
 
     await setAuthCookies(res, sessionUser);
+    clearGoogleSignupCookie(res);
     return res;
   } catch (error: any) {
     console.error('Public resident registration error:', error);

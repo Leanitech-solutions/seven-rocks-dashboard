@@ -48,8 +48,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
 
     if (!emailResult.success) {
+      console.error(`Onboarding email delivery failed for ${tenant.email}:`, emailResult.error);
       return NextResponse.json(
-        { error: `Failed to deliver onboarding email: ${emailResult.error}` },
+        { error: 'Failed to deliver onboarding email. Verify SMTP settings and try again.' },
         { status: 500 }
       );
     }

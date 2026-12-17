@@ -1,7 +1,10 @@
 import { useState, FormEvent, ChangeEvent, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
 import { useDialog } from '../lib/useDialog';
-import { formatId } from '../lib/formatId';
+import { formatId, resolveInvoiceDisplayNumber, formatSuiteLabel } from '../lib/formatId';
+import { addLeaseMonths, calculateLeaseMonths, formatDisplayDate, getTodayIsoDate } from '../lib/dates';
 import { 
   User, 
   Building,
@@ -39,7 +42,10 @@ import {
   Download,
   ExternalLink,
   Upload,
-  Loader2
+  Loader2,
+  BookOpen,
+  History,
+  XCircle
 } from 'lucide-react';
 import { OFFICIAL_COMPANY_DETAILS } from './DocumentGeneratorView';
 import { PII_WIPED_LABEL, canResidentUploadIdentity, getTenantPiiInfo } from '../lib/pii';
@@ -135,7 +141,7 @@ export default function ResidentPortal({
   const handleDownloadPersonalData = async () => {
     try {
       setIsExportingData(true);
-      const res = await fetch('/api/me/export', { method: 'GET' });
+      const res = await fetch('/api/me/export', { method: 'GET', credentials: 'include' });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         showToast(err.error || 'Could not export personal data.', 'error');
@@ -149,7 +155,7 @@ export default function ResidentPortal({
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast('Personal data export downloaded (GDPR Art. 15/20).', 'success');
     } catch {
       showToast('Network error while exporting personal data.', 'error');
@@ -174,17 +180,22 @@ export default function ResidentPortal({
   } | null>(null);
 
   // --- Add-ons request form states ---
-  const [activeCatalogTab, setActiveCatalogTab] = useState<'all' | 'fitness' | 'kits' | 'utilities' | 'other'>('all');
+  const [activeCatalogTab, setActiveCatalogTab] = useState<'all' | 'fitness' | 'kits' | 'mobility' | 'utilities' | 'other'>('all');
   const [confirmAddOnItem, setConfirmAddOnItem] = useState<any | null>(null);
 
   // --- Housekeeping request form states ---
   const [hkDate, setHkDate] = useState('');
-  const [hkFrequency, setHkFrequency] = useState<'Monthly' | 'Bi-Weekly' | 'Single Use'>('Single Use');
+  const [hkFrequency, setHkFrequency] = useState<'Monthly' | 'Bi-Monthly' | 'Single Use'>('Single Use');
+  const [hkTimeSlot, setHkTimeSlot] = useState<'Morning' | 'Midday' | 'Afternoon'>('Morning');
+  const [hkCleaningType, setHkCleaningType] = useState<string>('Standard Clean');
+  const [isCustomExtDate, setIsCustomExtDate] = useState<boolean>(false);
+  const [customExtDate, setCustomExtDate] = useState<string>('');
+  const [isSubmittingExtension, setIsSubmittingExtension] = useState<boolean>(false);
   const [hkNotes, setHkNotes] = useState('');
   const [hkNoticeWarning, setHkNoticeWarning] = useState<string | null>(null);
 
   // --- Support ticket form states ---
-  const [tckCategory, setTckCategory] = useState<'Plumbing' | 'Electrical' | 'Internet/Wi-Fi' | 'Appliance' | 'Key/Access' | 'Other'>('Plumbing');
+  const [tckCategory, setTckCategory] = useState<SupportTicket['category']>('Plumbing');
   const [tckSubject, setTckSubject] = useState('');
   const [tckPriority, setTckPriority] = useState<'Low' | 'Medium' | 'High'>('Medium');
   const [tckDesc, setTckDesc] = useState('');
@@ -203,8 +214,8 @@ export default function ResidentPortal({
   const [departureDate, setDepartureDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [departureReason, setDepartureReason] = useState('');
 
-  // Dynamic pricing catalogs (prepopulated with passed list)
-  const CATALOG_ITEMS = catalogItems.length > 0 ? catalogItems : [];
+  // Dynamic pricing catalogs (active services only)
+  const CATALOG_ITEMS = catalogItems.filter(item => item.isActive !== false);
 
   const filteredCatalog = CATALOG_ITEMS.filter(item => {
     if (activeCatalogTab === 'all') return true;
@@ -214,13 +225,29 @@ export default function ResidentPortal({
       return cat === 'fitness' || name.includes('fitness') || name.includes('wellness') || name.includes('gym');
     }
     if (activeCatalogTab === 'kits') {
-      return cat === 'kits' || name.includes('kit') || name.includes('textile') || name.includes('kitchen');
+      return cat === 'kits' || cat.includes('kit') || name.includes('kit') || name.includes('textile') || name.includes('kitchen') || name.includes('linen');
+    }
+    if (activeCatalogTab === 'mobility') {
+      return cat === 'mobility' || name.includes('bike') || name.includes('bicycle') || name.includes('scooter') || name.includes('mobility');
     }
     if (activeCatalogTab === 'utilities') {
       return cat === 'utilities' || name.includes('laundry') || name.includes('clean') || name.includes('utilit');
     }
     if (activeCatalogTab === 'other') {
-      return cat === 'other' || (!name.includes('fitness') && !name.includes('wellness') && !name.includes('gym') && !name.includes('kit') && !name.includes('kitchen') && !name.includes('textile') && !name.includes('laundry') && !name.includes('clean') && !name.includes('utilit'));
+      return (
+        cat === 'other' ||
+        (!['fitness', 'kits', 'mobility', 'utilities'].includes(cat) &&
+          !name.includes('fitness') &&
+          !name.includes('wellness') &&
+          !name.includes('gym') &&
+          !name.includes('kit') &&
+          !name.includes('kitchen') &&
+          !name.includes('textile') &&
+          !name.includes('bike') &&
+          !name.includes('laundry') &&
+          !name.includes('clean') &&
+          !name.includes('utilit'))
+      );
     }
     return cat === activeCatalogTab;
   });
@@ -233,70 +260,55 @@ export default function ResidentPortal({
     }, 4500);
   };
 
-  const handleRequestExtension = (months: number, notes: string) => {
+  const handleRequestExtension = async (months: number, notes: string, customEnd?: string) => {
     if (!onAddExtensionRequest) {
       showToast('Extension request service is initializing, please try again.', 'error');
       return;
     }
-    
-    const currentEndDateStr = tenant.contractEndDate; // e.g. "2027-01-09"
-    let newEndDateStr = currentEndDateStr;
-    
-    try {
-      const parts = currentEndDateStr.split('-');
-      if (parts.length === 3) {
-        const year = parseInt(parts[0], 10);
-        const month = parseInt(parts[1], 10);
-        const day = parts[2];
-        
-        let newMonth = month + months;
-        let newYear = year;
-        while (newMonth > 12) {
-          newMonth -= 12;
-          newYear += 1;
-        }
-        
-        const mStr = String(newMonth).padStart(2, '0');
-        newEndDateStr = `${newYear}-${mStr}-${day}`;
-      }
-    } catch (e) {
-      newEndDateStr = "2027-07-09";
+    if (isSubmittingExtension) return;
+
+    const currentEndDateStr = tenant.contractEndDate || getTodayIsoDate();
+    const newEndDateStr = customEnd && customEnd.trim()
+      ? customEnd.trim()
+      : addLeaseMonths(currentEndDateStr, months);
+
+    if (newEndDateStr <= currentEndDateStr) {
+      showToast(`Requested checkout date must be after current end date (${currentEndDateStr}).`, 'error');
+      return;
     }
 
-    // 1. Submit priority Support Ticket per docx specifications
-    const ticketId = `TCK-${Math.floor(100 + Math.random() * 900)}`;
-    const newTicket: SupportTicket = {
-      id: ticketId,
-      tenantId: tenant.id,
-      tenantName: tenant.name,
-      roomNumber: tenant.roomNumber,
-      building: tenant.building,
-      category: 'Other',
-      priority: 'High',
-      status: 'Open',
-      subject: `Stay Extension Request: +${months} Months (New End: ${newEndDateStr})`,
-      description: `Resident ${tenant.name} requested a stay extension of ${months} months.\nCurrent Lease End Date: ${currentEndDateStr}\nRequested New End Date: ${newEndDateStr}\nResident Notes: ${notes.trim() || 'No additional notes provided.'}\n\n[Staff Action]: Review approval outside portal and prepare extension document via Internal Document Generator.`,
-      createdAt: new Date().toISOString()
-    };
-    onAddTicket(newTicket);
+    const effectiveMonths = customEnd && customEnd.trim()
+      ? Math.max(1, Math.round(calculateLeaseMonths(currentEndDateStr, newEndDateStr)))
+      : months;
 
-    const newReq: ContractExtensionRequest = {
-      id: `EXT-${Math.floor(100 + Math.random() * 900)}`,
-      tenantId: tenant.id,
-      tenantName: tenant.name,
-      roomNumber: tenant.roomNumber,
-      building: tenant.building,
-      currentEndDate: currentEndDateStr,
-      requestedDurationMonths: months,
-      newEndDate: newEndDateStr,
-      requestDate: new Date().toISOString().split('T')[0],
-      status: 'Pending',
-      notes: notes.trim() || undefined
-    };
+    setIsSubmittingExtension(true);
+    try {
+      const newReq: ContractExtensionRequest = {
+        id: `EXT-${Math.floor(100 + Math.random() * 900)}`,
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        roomNumber: tenant.roomNumber,
+        building: tenant.building,
+        currentEndDate: currentEndDateStr,
+        requestedDurationMonths: effectiveMonths,
+        newEndDate: newEndDateStr,
+        requestDate: getTodayIsoDate(),
+        status: 'Pending',
+        notes: notes.trim() || undefined
+      };
 
-    onAddExtensionRequest(newReq);
-    triggerSuccess(`Your stay extension request (+${months} mo) has been submitted via Support Ticket #${ticketId}. Operations will review your request and prepare contract documentation.`);
-    setExtNotes('');
+      const res: any = await onAddExtensionRequest(newReq);
+      if (res && res.success === false) {
+        showToast(res.error || 'Could not submit stay extension request.', 'error');
+        return;
+      }
+      triggerSuccess(`Your stay extension request (to ${formatDisplayDate(newEndDateStr)}) has been submitted for management review.`);
+      setExtNotes('');
+      setCustomExtDate('');
+      setIsCustomExtDate(false);
+    } finally {
+      setIsSubmittingExtension(false);
+    }
   };
 
   const handleRequestEarlyDeparture = (e: FormEvent) => {
@@ -308,12 +320,12 @@ export default function ResidentPortal({
       tenantName: tenant.name,
       roomNumber: tenant.roomNumber,
       building: tenant.building,
-      category: 'Other',
+      category: 'Check-out',
       priority: 'High',
       status: 'Open',
       subject: `Early Departure / Cancellation Request (Target: ${departureDate})`,
       description: `Resident ${tenant.name} has submitted an early departure / cancellation request.\nTarget Move-Out Date: ${departureDate}\nScheduled Lease End Date: ${tenant.contractEndDate}\nReason: ${departureReason.trim() || 'No reason provided.'}\n\n[Staff Action]: Review outside portal, conduct move-out inspection, and update departure clearance in Staff Verification Checklist.`,
-      createdAt: new Date().toISOString()
+      createdAt: getTodayIsoDate()
     };
     onAddTicket(newTicket);
     triggerSuccess(`Early departure request submitted via Support Ticket #${ticketId}. Management will review and contact you.`);
@@ -361,7 +373,8 @@ export default function ResidentPortal({
       building: tenant.building,
       category: item.category === 'fitness' ? 'Fitness & Wellness' : 
                 item.category === 'kits' ? 'Equipment Kits' : 
-                item.category === 'utilities' ? 'Utilities' : 'Other',
+                item.category === 'utilities' ? 'Utilities' :
+                item.category === 'mobility' ? 'Bike & Mobility' : 'Other',
       serviceName: item.name,
       priceDetails: item.price || (item.priceVal ? `€${item.priceVal}` : ''),
       priceValue: typeof item.priceVal === 'number' ? item.priceVal : (Number(String(item.price).replace(/[^0-9.]/g, '')) || 0),
@@ -387,41 +400,39 @@ export default function ResidentPortal({
       return;
     }
 
-    // Validation warning calculation: Compare chosen date against "2026-07-09"
-    const today = new Date("2026-07-09T00:00:00");
-    const chosen = new Date(val + "T00:00:00");
+    const todayStr = getTodayIsoDate();
+    const today = new Date(`${todayStr}T00:00:00`);
+    const chosen = new Date(`${val}T00:00:00`);
     const diffMs = chosen.getTime() - today.getTime();
     const hours = Math.floor(diffMs / (1000 * 60 * 60));
 
     if (hours < 0) {
       setHkNoticeWarning("You cannot schedule cleaning in the past!");
     } else if (hours < 24) {
-      setHkNoticeWarning("⚠️ Less than 24 hours warning: This booking violates the operations notice policy. Staff authorization will be flagged.");
+      setHkNoticeWarning("⚠️ Less than 24 hours notice: Requests within 24 hours require operations approval.");
     } else if (hours < 48) {
-      setHkNoticeWarning("⚠️ Notice window is between 24-48 hours. Subject to agency availability.");
+      setHkNoticeWarning("⚠️ Notice window is between 24-48 hours. Subject to housekeeping availability.");
     } else {
       setHkNoticeWarning(null);
     }
   };
 
-  const handleHousekeepingSubmit = (e: FormEvent) => {
+  const handleHousekeepingSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!hkDate) {
-      showToast('Please select a date for the sanitation service.', 'error');
+      showToast('Please select a date for the housekeeping service.', 'error');
       return;
     }
 
-    const today = new Date("2026-07-09T00:00:00");
-    const chosen = new Date(hkDate + "T00:00:00");
-    if (chosen.getTime() < today.getTime()) {
-      showToast('Sanitation booking cannot be set for a past date.', 'error');
+    const todayStr = getTodayIsoDate();
+    if (hkDate < todayStr) {
+      showToast('Housekeeping booking cannot be set for a past date.', 'error');
       return;
     }
 
-    // Determine price based on frequency
-    let price = 40.00;
-    if (hkFrequency === 'Monthly') price = 140.00;
-    if (hkFrequency === 'Bi-Weekly') price = 120.00;
+    let price = settings?.pricingTiers?.housekeepingSingle ?? 40;
+    if (hkFrequency === 'Monthly') price = settings?.pricingTiers?.housekeepingMonthly ?? 140;
+    if (hkFrequency === 'Bi-Monthly') price = settings?.pricingTiers?.housekeepingBiWeekly ?? 120;
 
     const newHkp: HousekeepingRequest = {
       id: `HKP-${Math.floor(400 + Math.random() * 599)}`,
@@ -430,15 +441,21 @@ export default function ResidentPortal({
       roomNumber: tenant.roomNumber,
       building: tenant.building,
       scheduleDate: hkDate,
-      requestedAt: "2026-07-09",
+      requestedAt: todayStr,
       frequency: hkFrequency,
+      timeSlot: hkTimeSlot,
+      cleaningType: hkCleaningType,
       priceValue: price,
       status: 'Scheduled',
       notes: hkNotes || undefined
     };
 
-    onAddHousekeeping(newHkp);
-    triggerSuccess(`Success! Cleaning service scheduled on ${hkDate} (${hkFrequency} - €${price}). Note: It will take 24 hours to 48 hours to activate the subscription.`);
+    const result: any = await onAddHousekeeping(newHkp);
+    if (result && result.success === false) {
+      showToast(result.error || 'Could not schedule cleaning visit.', 'error');
+      return;
+    }
+    triggerSuccess(`Success! ${hkCleaningType} (${hkTimeSlot}) scheduled for ${formatDisplayDate(hkDate)} (${hkFrequency} - €${price}).`);
     setHkDate('');
     setHkNotes('');
     setHkNoticeWarning(null);
@@ -458,7 +475,7 @@ export default function ResidentPortal({
     });
   };
 
-  const handleTicketSubmit = (e: FormEvent) => {
+  const handleTicketSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!tckSubject.trim() || !tckDesc.trim()) {
       showToast('Please fill in the ticket subject and description.', 'error');
@@ -476,11 +493,15 @@ export default function ResidentPortal({
       description: tckDesc,
       priority: tckPriority,
       status: 'Open',
-      createdAt: "2026-07-09"
+      createdAt: getTodayIsoDate()
     };
 
-    onAddTicket(newTck);
-    triggerSuccess(`Support Ticket ${newTck.id} raised successfully! Staff has been alerted.`);
+    const result: any = await onAddTicket(newTck);
+    if (result && result.success === false) {
+      showToast(result.error || 'Could not raise support ticket.', 'error');
+      return;
+    }
+    triggerSuccess(`Support Ticket (${tckCategory}) raised successfully! Staff has been alerted.`);
     setTckSubject('');
     setTckDesc('');
   };
@@ -865,8 +886,16 @@ export default function ResidentPortal({
           </div>
         )}
 
-        {/* User profile logout controls */}
-        <div className="flex items-center space-x-3 md:space-x-4 shrink-0">
+        {/* User profile & help guide controls */}
+        <div className="flex items-center space-x-2 md:space-x-3 shrink-0">
+          <Link
+            href="/docs"
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-brand-border bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary text-[11px] font-bold transition-colors"
+            title="Open Resident & App Usage Guide"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Help &amp; Guide</span>
+          </Link>
           <div className="text-right hidden md:block">
             <span className="block text-xs font-bold text-brand-dark">{tenant.name}</span>
             <span className="block text-[10px] text-brand-stone font-mono">{tenant.email}</span>
@@ -974,6 +1003,15 @@ export default function ResidentPortal({
               >
                 <span>Terms & Policies</span>
               </button>
+
+              <Link
+                href="/docs"
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-full flex items-center gap-2 px-4 py-3 rounded-xl text-xs font-bold text-brand-primary bg-brand-surface/60 hover:bg-brand-surface border border-brand-border transition-all"
+              >
+                <BookOpen className="h-4 w-4" />
+                <span>App Help &amp; Usage Guide</span>
+              </Link>
             </nav>
 
             {/* Logout Footer inside Mobile Drawer */}
@@ -1038,9 +1076,17 @@ export default function ResidentPortal({
             {/* Step Onboarding Tracker */}
             <div className="bg-white rounded-2xl border border-brand-border p-5 sm:p-6 shadow-xs space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-brand-border pb-3">
-                <h4 className="font-bold text-brand-dark text-xs uppercase tracking-widest font-serif italic">
-                  Your Seven Rocks GmbH Onboarding Journey
-                </h4>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-bold text-brand-dark text-xs uppercase tracking-widest font-serif italic">
+                    Your Seven Rocks GmbH Onboarding Journey
+                  </h4>
+                  <HelpTooltip
+                    title="4-Step Onboarding Guide"
+                    description="Complete Step 2 by uploading your ID or passport. Once Operations assigns your suite (Step 3) and finishes check-in (Step 4), full portal tabs unlock."
+                    docId="resident-onboarding-journey"
+                    context="resident"
+                  />
+                </div>
                 <span className="text-[10px] font-semibold text-brand-stone">
                   PDF, JPG, PNG or WEBP (max 25 MB) &bull; Auto-wiped within 48h of upload
                 </span>
@@ -1100,6 +1146,12 @@ export default function ResidentPortal({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs sm:text-sm font-bold text-brand-dark">2. Identity &amp; PII Review</span>
+                        <HelpTooltip
+                          title="48-Hour Identity File Policy"
+                          description="Upload a clear PDF, JPG, PNG, or WEBP scan (up to 25 MB). Files are automatically purged within 48 hours of upload in compliance with Austrian GDPR rules."
+                          docId="resident-onboarding-journey"
+                          context="resident"
+                        />
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase tracking-wider ${
                             piiInfo.isReviewed
@@ -1124,7 +1176,7 @@ export default function ResidentPortal({
                         {piiInfo.isReviewed
                           ? 'Passport and PII reviewed. Document copy wiped within 48 hours of upload per GDPR privacy policy.'
                           : piiInfo.status === 'rejected'
-                          ? 'Your previous identity upload was flagged as unclear or invalid. Please re-upload a clear passport or government ID scan.'
+                          ? `Your previous identity upload was flagged.${tenant.idRejectionReason ? ` Reason: "${tenant.idRejectionReason}".` : ''} Please re-upload a clear passport or government ID scan.`
                           : hasActiveIdentityDoc
                           ? `Identity document awaiting operations review. Secure 48-hour auto-wipe window active (${piiInfo.hoursRemaining}h remaining).`
                           : 'Upload your passport or government ID copy so compliance operations can verify your identity. Automatically wiped within 48 hours of upload.'}
@@ -1318,7 +1370,13 @@ export default function ResidentPortal({
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-brand-border pb-3">
                     <h4 className="font-bold text-brand-dark text-sm font-serif italic flex items-center gap-2">
                       <Building2 className="h-4.5 w-4.5 text-brand-primary" />
-                      Resident Lease Details
+                      <span>Resident Lease Details</span>
+                      <HelpTooltip
+                        title="Lease Details & GDPR Export"
+                        description="Review your rent, lease duration, escrow deposit, and co-occupancy status. Use Download My Data anytime for an instant GDPR Art. 15/20 JSON archive."
+                        docId="resident-overview"
+                        context="resident"
+                      />
                     </h4>
                     <button
                       type="button"
@@ -1355,7 +1413,7 @@ export default function ResidentPortal({
                         {tenant.hasExtraPerson ? 'Active' : 'None'}
                       </strong>
                       <span className="block text-[9px] text-brand-stone mt-0.5 uppercase font-bold">
-                        {tenant.hasExtraPerson ? '+€85/Mo Surcharge' : 'Single Occupant'}
+                        {tenant.hasExtraPerson ? `+€${settings?.pricingTiers?.extraPersonSurcharge ?? 100}/Mo Surcharge` : 'Single Occupant'}
                       </span>
                     </div>
                   </div>
@@ -1366,6 +1424,14 @@ export default function ResidentPortal({
                       const pendingExtension = extensionRequests.find(
                         (r) => r.tenantId === tenant.id && r.status === 'Pending'
                       );
+                      const reviewedExtensions = extensionRequests
+                        .filter((r) => r.tenantId === tenant.id && (r.status === 'Approved' || r.status === 'Rejected'))
+                        .sort((a, b) => {
+                          const bKey = b.reviewedAt || b.requestDate || '';
+                          const aKey = a.reviewedAt || a.requestDate || '';
+                          return bKey.localeCompare(aKey);
+                        });
+                      const latestDecision = reviewedExtensions[0];
 
                       if (pendingExtension) {
                         return (
@@ -1376,13 +1442,21 @@ export default function ResidentPortal({
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                                  <h5 className="text-xs font-bold text-amber-950">Stay Extension Request Pending</h5>
+                                  <div className="flex items-center gap-1.5">
+                                    <h5 className="text-xs font-bold text-amber-950">Stay Extension Request Pending</h5>
+                                    <HelpTooltip
+                                      title="Pending Stay Extension"
+                                      description="Your extension request is queued for Property Operations review. When approved, your Contract End date updates automatically here."
+                                      docId="resident-overview"
+                                      context="resident"
+                                    />
+                                  </div>
                                   <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-[9px] font-extrabold uppercase rounded-full border border-amber-200">
                                     Under Admin Review
                                   </span>
                                 </div>
                                 <p className="text-[10px] text-amber-800 mt-0.5 font-medium leading-relaxed">
-                                  Submitted on {pendingExtension.requestDate}. The Seven Rocks property management team is reviewing your requested stay extension.
+                                  Submitted on {formatDisplayDate(pendingExtension.requestDate)}. The Seven Rocks property management team is reviewing your requested stay extension.
                                 </p>
                               </div>
                             </div>
@@ -1394,7 +1468,7 @@ export default function ResidentPortal({
                               </div>
                               <div>
                                 <span className="text-brand-stone font-semibold">Proposed Check-out:</span>
-                                <p className="text-brand-dark font-bold font-mono">{pendingExtension.newEndDate}</p>
+                                <p className="text-brand-dark font-bold font-mono">{formatDisplayDate(pendingExtension.newEndDate)}</p>
                               </div>
                               {pendingExtension.notes && (
                                 <div className="col-span-2 pt-1 border-t border-amber-100">
@@ -1407,72 +1481,141 @@ export default function ResidentPortal({
                         );
                       }
 
-                      // Dynamic date calculation
-                      const getProposedEndDate = (months: number) => {
-                        const currentEndDateStr = tenant.contractEndDate;
-                        try {
-                          const parts = currentEndDateStr.split('-');
-                          if (parts.length === 3) {
-                            const year = parseInt(parts[0], 10);
-                            const month = parseInt(parts[1], 10);
-                            const day = parts[2];
-                            
-                            let newMonth = month + months;
-                            let newYear = year;
-                            while (newMonth > 12) {
-                              newMonth -= 12;
-                              newYear += 1;
-                            }
-                            const mStr = String(newMonth).padStart(2, '0');
-                            return `${newYear}-${mStr}-${day}`;
-                          }
-                        } catch (e) {
-                          return "Calculated End Date";
-                        }
-                        return currentEndDateStr;
-                      };
-
-                      const proposedDate = getProposedEndDate(extMonths);
+                      const currentEndBase = tenant.contractEndDate || getTodayIsoDate();
+                      const proposedDate = isCustomExtDate && customExtDate
+                        ? customExtDate
+                        : addLeaseMonths(currentEndBase, extMonths);
+                      const calculatedSelectedMonths = isCustomExtDate && customExtDate && customExtDate > currentEndBase
+                        ? calculateLeaseMonths(currentEndBase, customExtDate)
+                        : extMonths;
 
                       return (
                         <div className="space-y-4">
+                          {latestDecision && (
+                            <div
+                              data-testid="latest-extension-decision"
+                              className={`rounded-2xl p-4 border space-y-2 ${
+                                latestDecision.status === 'Approved'
+                                  ? 'bg-emerald-50/70 border-emerald-200'
+                                  : 'bg-rose-50/70 border-rose-200'
+                              }`}
+                            >
+                              <div className="flex items-start gap-2.5">
+                                {latestDecision.status === 'Approved' ? (
+                                  <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" />
+                                ) : (
+                                  <XCircle className="h-4 w-4 text-rose-700 shrink-0 mt-0.5" />
+                                )}
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span
+                                      className={`text-xs font-bold ${
+                                        latestDecision.status === 'Approved' ? 'text-emerald-950' : 'text-rose-950'
+                                      }`}
+                                    >
+                                      {latestDecision.status === 'Approved'
+                                        ? 'Latest Extension Request Approved'
+                                        : 'Latest Extension Request Declined'}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 text-[9px] font-extrabold uppercase rounded-full border ${
+                                        latestDecision.status === 'Approved'
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                          : 'bg-rose-100 text-rose-800 border-rose-200'
+                                      }`}
+                                    >
+                                      {latestDecision.status}
+                                    </span>
+                                  </div>
+                                  <p
+                                    className={`text-[10px] mt-0.5 font-medium ${
+                                      latestDecision.status === 'Approved' ? 'text-emerald-800' : 'text-rose-800'
+                                    }`}
+                                  >
+                                    {latestDecision.status === 'Approved'
+                                      ? `Lease extended (+${latestDecision.requestedDurationMonths}m) from ${formatDisplayDate(latestDecision.currentEndDate)} to ${formatDisplayDate(latestDecision.newEndDate)}`
+                                      : `Requested checkout (${formatDisplayDate(latestDecision.newEndDate)}) was declined`}
+                                    {latestDecision.reviewedAt ? ` on ${formatDisplayDate(latestDecision.reviewedAt)}.` : '.'}
+                                  </p>
+                                  {latestDecision.reviewNotes && (
+                                    <p className="text-[10px] text-brand-secondary mt-1 bg-white/80 px-2.5 py-1.5 rounded-lg border border-brand-border/60 italic">
+                                      Admin Note: {latestDecision.reviewNotes}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
                           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                             <div>
-                              <h5 className="text-xs font-bold text-brand-dark">Stay Extension Request</h5>
+                              <div className="flex items-center gap-1.5">
+                                <h5 className="text-xs font-bold text-brand-dark">Stay Extension Request</h5>
+                                <HelpTooltip
+                                  title="Requesting a Lease Extension"
+                                  description="Choose extra months or a custom requested checkout date. Management reviews the request and updates your lease once approved."
+                                  docId="resident-overview"
+                                  context="resident"
+                                />
+                              </div>
                               <p className="text-[10px] text-brand-stone font-medium mt-0.5">
-                                Select a stay extension duration between 1 Month to 1 Year. Your request will be evaluated by our property managers.
+                                Select a stay extension duration (1–12 months) or pick an exact requested end date.
                               </p>
                             </div>
                             <span className="text-[9px] font-bold bg-brand-surface text-brand-primary px-2 py-0.5 border border-brand-border rounded-lg uppercase tracking-wide shrink-0">
-                              Proposed Checkout: <span className="font-mono">{proposedDate}</span>
+                              Proposed Checkout: <span className="font-mono">{proposedDate ? formatDisplayDate(proposedDate) : 'Select date'}</span>
                             </span>
                           </div>
 
                           <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                            {/* Dropdown Selector */}
-                            <div className="md:col-span-5">
-                              <label className="block text-[9px] font-bold text-brand-stone uppercase tracking-wide mb-1">
-                                Select Extension Period
-                              </label>
-                              <select
-                                id="extension-period-dropdown"
-                                value={extMonths}
-                                onChange={(e) => setExtMonths(parseInt(e.target.value, 10))}
-                                className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs font-semibold text-brand-dark focus:outline-none cursor-pointer focus:ring-1 focus:ring-brand-primary"
-                              >
-                                <option value={1}>1 Month Stay Extension</option>
-                                <option value={2}>2 Months Stay Extension</option>
-                                <option value={3}>3 Months Stay Extension</option>
-                                <option value={4}>4 Months Stay Extension</option>
-                                <option value={5}>5 Months Stay Extension</option>
-                                <option value={6}>6 Months Stay Extension</option>
-                                <option value={7}>7 Months Stay Extension</option>
-                                <option value={8}>8 Months Stay Extension</option>
-                                <option value={9}>9 Months Stay Extension</option>
-                                <option value={10}>10 Months Stay Extension</option>
-                                <option value={11}>11 Months Stay Extension</option>
-                                <option value={12}>12 Months Stay Extension (1 Year)</option>
-                              </select>
+                            {/* Dropdown or Custom End Date Selector */}
+                            <div className="md:col-span-5 space-y-1">
+                              <div className="flex items-center justify-between">
+                                <label className="block text-[9px] font-bold text-brand-stone uppercase tracking-wide">
+                                  {isCustomExtDate ? 'Custom Requested End Date' : 'Select Extension Period'}
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsCustomExtDate(!isCustomExtDate);
+                                    setCustomExtDate('');
+                                  }}
+                                  className="text-[9px] font-bold text-brand-primary hover:underline cursor-pointer"
+                                >
+                                  {isCustomExtDate ? 'Use Months Dropdown' : 'Choose Custom Date'}
+                                </button>
+                              </div>
+                              {!isCustomExtDate ? (
+                                <select
+                                  id="extension-period-dropdown"
+                                  value={extMonths}
+                                  onChange={(e) => setExtMonths(parseInt(e.target.value, 10))}
+                                  disabled={isSubmittingExtension}
+                                  className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs font-semibold text-brand-dark focus:outline-none cursor-pointer focus:ring-1 focus:ring-brand-primary"
+                                >
+                                  <option value={1}>1 Month Stay Extension</option>
+                                  <option value={2}>2 Months Stay Extension</option>
+                                  <option value={3}>3 Months Stay Extension</option>
+                                  <option value={4}>4 Months Stay Extension</option>
+                                  <option value={5}>5 Months Stay Extension</option>
+                                  <option value={6}>6 Months Stay Extension</option>
+                                  <option value={7}>7 Months Stay Extension</option>
+                                  <option value={8}>8 Months Stay Extension</option>
+                                  <option value={9}>9 Months Stay Extension</option>
+                                  <option value={10}>10 Months Stay Extension</option>
+                                  <option value={11}>11 Months Stay Extension</option>
+                                  <option value={12}>12 Months Stay Extension (1 Year)</option>
+                                </select>
+                              ) : (
+                                <input
+                                  type="date"
+                                  min={currentEndBase}
+                                  value={customExtDate}
+                                  onChange={(e) => setCustomExtDate(e.target.value)}
+                                  disabled={isSubmittingExtension}
+                                  className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs font-mono font-semibold text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                                />
+                              )}
                             </div>
 
                             {/* Brief explanation or context note */}
@@ -1485,6 +1628,7 @@ export default function ResidentPortal({
                                 placeholder="e.g. Project extended, personal relocation timing..."
                                 value={extNotes}
                                 onChange={(e) => setExtNotes(e.target.value)}
+                                disabled={isSubmittingExtension}
                                 className="w-full bg-white border border-brand-border rounded-xl p-2 text-xs text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
                               />
                             </div>
@@ -1502,17 +1646,64 @@ export default function ResidentPortal({
                             <button
                               type="button"
                               id="submit-extension-request-btn"
-                              onClick={() => handleRequestExtension(extMonths, extNotes)}
-                              className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-xl transition-all cursor-pointer shadow-brand flex items-center space-x-1.5"
+                              disabled={isSubmittingExtension || (isCustomExtDate && (!customExtDate || customExtDate <= currentEndBase))}
+                              onClick={() => handleRequestExtension(extMonths, extNotes, isCustomExtDate ? customExtDate : undefined)}
+                              className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white text-[11px] font-bold rounded-xl transition-all cursor-pointer shadow-brand flex items-center space-x-1.5 disabled:opacity-50"
                             >
                               <Sparkles className="h-3.5 w-3.5 text-[#E5E0D8]" />
-                              <span>Submit {extMonths}-Month Stay Request</span>
+                              <span>
+                                {isSubmittingExtension
+                                  ? 'Submitting...'
+                                  : isCustomExtDate
+                                  ? `Submit Extension (${calculatedSelectedMonths} mo)`
+                                  : `Submit ${extMonths}-Month Stay Request`}
+                              </span>
                             </button>
                           </div>
                         </div>
                       );
                     })()}
                   </div>
+
+                  {Array.isArray(tenant.stayHistory) && tenant.stayHistory.length > 0 && (
+                    <div className="mt-5 pt-4 border-t border-brand-border space-y-2.5" data-testid="resident-stay-history">
+                      <div className="flex items-center gap-1.5">
+                        <History className="h-3.5 w-3.5 text-brand-primary" />
+                        <h5 className="text-xs font-bold text-brand-dark">Stay &amp; Extension History</h5>
+                      </div>
+                      <div className="space-y-2">
+                        {[...tenant.stayHistory].reverse().map((entry, idx) => (
+                          <div
+                            key={`stay-hist-${idx}`}
+                            className="p-2.5 bg-brand-surface rounded-xl border border-brand-border/70 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div>
+                              <span className="font-bold text-brand-dark capitalize">
+                                {entry.type === 'extension' ? 'Lease Extended' : entry.type}
+                              </span>
+                              {entry.months ? (
+                                <span className="ml-1.5 px-1.5 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded text-[9px] font-bold">
+                                  +{entry.months}m
+                                </span>
+                              ) : null}
+                              {(entry.fromEnd || entry.toEnd) && (
+                                <p className="text-[10px] text-brand-stone font-mono mt-0.5">
+                                  {entry.fromEnd ? formatDisplayDate(entry.fromEnd) : '—'} → {entry.toEnd ? formatDisplayDate(entry.toEnd) : '—'}
+                                </p>
+                              )}
+                              {entry.notes && (
+                                <p className="text-[10px] text-brand-secondary italic mt-0.5">{entry.notes}</p>
+                              )}
+                            </div>
+                            <div className="text-right text-[10px] text-brand-stone">
+                              {entry.updatedAt && <p className="font-mono">{formatDisplayDate(entry.updatedAt)}</p>}
+                              {entry.updatedBy && <p className="text-[9px]">{entry.updatedBy}</p>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Active Services List */}
@@ -1595,7 +1786,7 @@ export default function ResidentPortal({
                             {piiInfo.isReviewed
                               ? 'Status: Reviewed. Sensitive passport & PII data wiped within 48 hours of upload per GDPR data minimization.'
                               : piiInfo.status === 'rejected'
-                              ? 'Status: Flagged. Your uploaded ID was flagged during review. Please re-upload a clear passport or government ID (PDF, JPG, PNG, or WEBP; purged within 48 hours of upload).'
+                              ? `Status: Flagged.${tenant.idRejectionReason ? ` Reason: "${tenant.idRejectionReason}".` : ''} Please re-upload a clear passport or government ID (PDF, JPG, PNG, or WEBP; purged within 48 hours of upload).`
                               : hasActiveIdentityDoc
                               ? `Status: Under Review. Identity document is being verified and will be automatically purged within 48 hours (${piiInfo.hoursRemaining}h remaining).`
                               : 'No official identity document on file. Upload your passport or government ID (PDF, JPG, PNG, or WEBP, max 25 MB) for compliance verification.'}
@@ -1723,10 +1914,26 @@ export default function ResidentPortal({
                     <h4 className="font-bold text-brand-dark text-sm font-serif italic flex items-center gap-2">
                       <ClipboardList className="h-4.5 w-4.5 text-brand-primary" />
                       <span>Property Handover & Suite Inventory</span>
+                      <HelpTooltip
+                        title="Suite Inventory & Photos"
+                        description="Inspect the registered suite inventory checklist and check-in/check-out condition photos recorded by Property Operations."
+                        docId="resident-overview"
+                        context="resident"
+                      />
                     </h4>
-                    <span className="text-[10.5px] bg-[#EAE8E1] border border-[#DCDAD2] text-brand-primary font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
-                      <ShieldCheck className="h-3.5 w-3.5" /> Handover Inspected
-                    </span>
+                    {(() => {
+                      const isInspected = tenant.verificationChecklist?.handoverInspected?.status === 'Approved' || (tenant.checkInImages && tenant.checkInImages.length > 0);
+                      return (
+                        <span className={`text-[10.5px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 border ${
+                          isInspected
+                            ? 'bg-[#EAE8E1] border-[#DCDAD2] text-brand-primary'
+                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                        }`}>
+                          {isInspected ? <ShieldCheck className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+                          <span>{isInspected ? 'Handover Inspected' : 'Inspection Pending'}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   {/* 1. Check-In & Check-Out Inspection Images */}
@@ -1983,7 +2190,15 @@ export default function ResidentPortal({
             <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-brand-border pb-4">
                 <div>
-                  <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Add-on Services Directory</h4>
+                  <div className="flex items-center gap-2">
+                    <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Add-on Services Directory</h4>
+                    <HelpTooltip
+                      title="Ordering Add-On Services"
+                      description="Filter living extras, wellness passes, and equipment kits by category. New subscriptions take 24 to 48 hours for operations approval and activation."
+                      docId="resident-addons"
+                      context="resident"
+                    />
+                  </div>
                   <p className="text-[10px] text-brand-stone font-medium">Select any package to request an upgrade or add-on invoice</p>
                 </div>
 
@@ -1993,6 +2208,7 @@ export default function ResidentPortal({
                       { id: 'all', label: 'All Services' },
                       { id: 'fitness', label: 'Fitness & Wellness' },
                       { id: 'kits', label: 'Equipment Kits' },
+                      { id: 'mobility', label: 'Bike & Mobility' },
                       { id: 'utilities', label: 'Utilities & Laundry' },
                       { id: 'other', label: 'Specialty / Others' }
                     ].map((tab) => (
@@ -2255,7 +2471,15 @@ export default function ResidentPortal({
               <div className="lg:col-span-1 bg-white rounded-2xl border border-brand-border p-6 shadow-xs flex flex-col justify-between">
                 <form onSubmit={handleHousekeepingSubmit} className="space-y-4 text-xs">
                   <div>
-                    <h4 className="font-bold text-brand-dark text-sm font-serif italic">Book Professional Clean</h4>
+                    <div className="flex items-center gap-2">
+                      <h4 className="font-bold text-brand-dark text-sm font-serif italic">Book Professional Clean</h4>
+                      <HelpTooltip
+                        title="Scheduling Suite Cleaning"
+                        description="Pick Single Use, Bi-Monthly, or Monthly frequency. Requests require 24-48h advance notice to avoid short-notice flagging."
+                        docId="resident-housekeeping"
+                        context="resident"
+                      />
+                    </div>
                     <p className="text-[10px] text-brand-stone font-medium">Schedule room maintenance or laundry service</p>
                   </div>
 
@@ -2267,10 +2491,38 @@ export default function ResidentPortal({
                         onChange={(e) => setHkFrequency(e.target.value as any)}
                         className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold text-brand-dark focus:outline-none"
                       >
-                        <option value="Single Use">Single Use (€40.00)</option>
-                        <option value="Bi-Weekly">Bi-Weekly (€120.00 / Mo)</option>
-                        <option value="Monthly">Monthly (€140.00 / Mo)</option>
+                        <option value="Single Use">Single Use (€{settings?.pricingTiers?.housekeepingSingle ?? 40}.00)</option>
+                        <option value="Bi-Monthly">Bi-Monthly (€{settings?.pricingTiers?.housekeepingBiWeekly ?? 120}.00 / Mo)</option>
+                        <option value="Monthly">Monthly (€{settings?.pricingTiers?.housekeepingMonthly ?? 140}.00 / Mo)</option>
                       </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="block font-bold text-brand-stone">Cleaning Type</label>
+                        <select
+                          value={hkCleaningType}
+                          onChange={(e) => setHkCleaningType(e.target.value)}
+                          className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold text-brand-dark focus:outline-none"
+                        >
+                          <option value="Standard Clean">Standard Clean</option>
+                          <option value="Deep Clean">Deep Clean</option>
+                          <option value="Linen & Towel Change">Linen & Towel Change</option>
+                          <option value="Turnover / Move-out Prep">Turnover / Move-out Prep</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block font-bold text-brand-stone">Time Slot</label>
+                        <select
+                          value={hkTimeSlot}
+                          onChange={(e) => setHkTimeSlot(e.target.value as any)}
+                          className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold text-brand-dark focus:outline-none"
+                        >
+                          <option value="Morning">Morning (09:00-12:00)</option>
+                          <option value="Midday">Midday (12:00-15:00)</option>
+                          <option value="Afternoon">Afternoon (15:00-18:00)</option>
+                        </select>
+                      </div>
                     </div>
 
                     <div className="space-y-1">
@@ -2278,6 +2530,7 @@ export default function ResidentPortal({
                       <input
                         type="date"
                         required
+                        min={getTodayIsoDate()}
                         value={hkDate}
                         onChange={(e) => handleHkDateChange(e.target.value)}
                         className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-bold font-mono text-brand-dark focus:outline-none"
@@ -2344,14 +2597,20 @@ export default function ResidentPortal({
                           className="p-4 bg-brand-surface/40 hover:bg-brand-surface border border-brand-border rounded-xl flex items-center justify-between text-xs transition-colors"
                         >
                           <div className="space-y-1">
-                            <div className="flex items-center space-x-2">
+                            <div className="flex items-center flex-wrap gap-2">
                               <span className="font-mono text-[9px] text-brand-stone font-bold">{formatId(hk.id)}</span>
-                              <strong className="text-brand-dark">{hk.frequency} Cleaning</strong>
+                              <strong className="text-brand-dark">{hk.frequency === 'Bi-Weekly' ? 'Bi-Monthly' : hk.frequency} Cleaning</strong>
+                              {hk.cleaningType && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-white border border-brand-border text-brand-secondary font-semibold">{hk.cleaningType}</span>
+                              )}
+                              {hk.timeSlot && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-white border border-brand-border text-brand-stone font-semibold">{hk.timeSlot}</span>
+                              )}
                               <span className="text-[10px] text-brand-primary font-bold font-mono">€{hk.priceValue.toFixed(2)}</span>
                             </div>
                             <p className="text-brand-secondary flex items-center gap-1 font-medium">
                               <Calendar className="h-3.5 w-3.5 text-brand-primary shrink-0" />
-                              Booked for <strong className="text-brand-dark font-semibold font-mono">{hk.scheduleDate}</strong>
+                              Booked for <strong className="text-brand-dark font-semibold font-mono">{formatDisplayDate(hk.scheduleDate)}</strong>
                             </p>
                             {hk.notes && (
                               <p className="text-[10px] text-brand-stone italic pl-4 border-l-2 border-brand-border">
@@ -2426,6 +2685,12 @@ export default function ResidentPortal({
                 <div className="flex items-center space-x-2">
                   <Receipt className="h-4.5 w-4.5 text-brand-primary" />
                   <span>Rent Invoices Ledger</span>
+                  <HelpTooltip
+                    title="Invoices & Front Desk Settlement"
+                    description="Review itemized statements with 10% residential VAT, preview/print PDF invoices, or request reception settlement by Cash, Card, or Bank."
+                    docId="resident-invoices"
+                    context="resident"
+                  />
                 </div>
                 <span className="text-[10px] font-mono text-brand-stone font-normal">
                   {tenantInvoices.length} statement(s) on file
@@ -2462,8 +2727,7 @@ export default function ResidentPortal({
                           <tr key={inv.id} className="hover:bg-brand-surface/40">
                             <td className="py-4 font-mono text-xs">
                               {(() => {
-                                const invNumber = inv.notes?.match(/Invoice\s*(?:No\.?|#)?\s*:?\s*([A-Za-z0-9-]+)/i)?.[1]
-                                  || (inv.id && (inv.id.startsWith('SR') || inv.id.startsWith('INV')) ? inv.id : formatId(inv.id));
+                                const invNumber = resolveInvoiceDisplayNumber(inv);
                                 return (
                                   <div>
                                     <span className="font-mono font-bold text-brand-dark block text-xs">{invNumber}</span>
@@ -2493,8 +2757,8 @@ export default function ResidentPortal({
                                 );
                               })()}
                             </td>
-                            <td className="py-4 font-mono">{inv.date}</td>
-                            <td className="py-4 font-mono">{inv.dueDate}</td>
+                            <td className="py-4 font-mono">{formatDisplayDate(inv.date)}</td>
+                            <td className="py-4 font-mono">{formatDisplayDate(inv.dueDate)}</td>
                             <td className="py-4 text-[11px] truncate max-w-[200px]" title={description.join(', ')}>
                               {description.join(', ')}
                             </td>
@@ -2524,7 +2788,7 @@ export default function ResidentPortal({
                                   onClick={() => {
                                     if (inv.invoiceFileUrl || inv.downloadUrl) {
                                       setActivePreviewDoc({
-                                        fileName: inv.invoiceFileName || `Invoice_${inv.id}.pdf`,
+                                        fileName: inv.invoiceFileName || `Invoice_${resolveInvoiceDisplayNumber(inv)}.pdf`,
                                         fileUrl: inv.invoiceFileUrl || inv.downloadUrl!,
                                         downloadUrl: inv.downloadUrl || inv.invoiceFileUrl,
                                         uploadedAt: inv.date,
@@ -2542,7 +2806,7 @@ export default function ResidentPortal({
                                 {(inv.downloadUrl || inv.invoiceFileUrl) && (
                                   <a
                                     href={inv.downloadUrl || inv.invoiceFileUrl}
-                                    download={inv.invoiceFileName || `Invoice_${inv.id}.pdf`}
+                                    download={inv.invoiceFileName || `Invoice_${resolveInvoiceDisplayNumber(inv)}.pdf`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="p-1.5 bg-brand-surface hover:bg-[#E5E0D8] text-brand-dark border border-brand-border rounded-lg text-[10px] font-bold transition-colors cursor-pointer"
@@ -2593,7 +2857,15 @@ export default function ResidentPortal({
               <div className="lg:col-span-1 bg-white rounded-2xl border border-brand-border p-6 shadow-xs flex flex-col justify-between">
                 <form onSubmit={handleTicketSubmit} className="space-y-4 text-xs">
                   <div>
-                    <h4 className="font-bold text-brand-dark text-sm font-serif italic">Open Support Ticket</h4>
+                    <div className="flex items-center gap-2">
+                      <h4 className="font-bold text-brand-dark text-sm font-serif italic">Open Support Ticket</h4>
+                      <HelpTooltip
+                        title="Submitting a Support Ticket"
+                        description="Choose a category (e.g., Plumbing, Wi-Fi, Billing, Lease/Extension), set priority, and track progress until resolved by operations."
+                        docId="resident-support-gdpr"
+                        context="resident"
+                      />
+                    </div>
                     <p className="text-[10px] text-brand-stone font-medium">Alert facility management about room maintenance</p>
                   </div>
 
@@ -2608,9 +2880,16 @@ export default function ResidentPortal({
                         >
                           <option value="Plumbing">Plumbing</option>
                           <option value="Electrical">Electrical</option>
+                          <option value="Heating">Heating</option>
                           <option value="Internet/Wi-Fi">Internet/Wi-Fi</option>
                           <option value="Appliance">Appliance</option>
                           <option value="Key/Access">Key/Access</option>
+                          <option value="Payment/Billing">Payment/Billing</option>
+                          <option value="Cleaning">Cleaning</option>
+                          <option value="Pests">Pests</option>
+                          <option value="Noise">Noise</option>
+                          <option value="Lease/Extension">Lease/Extension</option>
+                          <option value="Check-out">Check-out</option>
                           <option value="Other">Other</option>
                         </select>
                       </div>
@@ -2749,7 +3028,15 @@ export default function ResidentPortal({
                     <span className="text-[10px] bg-brand-bg text-natural-dark-olive border border-brand-stone/30 font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider inline-block">
                       Official Guidelines & Contracts
                     </span>
-                    <h3 className="text-xl font-serif font-bold text-natural-dark-olive">Seven Rocks GmbH Terms & Policies</h3>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xl font-serif font-bold text-natural-dark-olive">Seven Rocks GmbH Terms & Policies</h3>
+                      <HelpTooltip
+                        title="Community Guidelines & GDPR Rights"
+                        description="Search resident FAQs, review deposit & house policies, or export your full JSON data record under GDPR Art. 15/20."
+                        docId="resident-support-gdpr"
+                        context="resident"
+                      />
+                    </div>
                     <p className="text-xs text-brand-secondary font-medium max-w-2xl leading-relaxed">
                       Review the community code of conduct, security deposit rules, and operational procedures that ensure a safe, clean, and collaborative premium environment.
                     </p>

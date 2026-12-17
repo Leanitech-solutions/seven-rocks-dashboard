@@ -1,7 +1,9 @@
 import React, { useState, useRef, useCallback, useMemo } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
 import { useDialog } from '../lib/useDialog';
-import { formatId } from '../lib/formatId';
+import { formatId, resolveInvoiceDisplayNumber, extractDocumentFileName, formatSuiteLabel, normalizeRoomInput, getDefaultMonthlyRentForPropertyType } from '../lib/formatId';
+import { addLeaseMonths, calculateLeaseMonths, formatDisplayDate, getTodayIsoDate } from '../lib/dates';
 import { 
   User, 
   Mail, 
@@ -48,7 +50,7 @@ import {
   Filter,
   LogOut
 } from 'lucide-react';
-import { Tenant, ContractExtensionRequest, Invoice, SupportTicket, TenantVerificationChecklist } from '../types';
+import { Tenant, ContractExtensionRequest, Invoice, SupportTicket, TenantVerificationChecklist, AppSettings } from '../types';
 import { FEATURES } from '../lib/features';
 import { PII_WIPED_LABEL, isPiiOlderThan48Hours, getTenantPiiInfo, isIdentityDocName } from '../lib/pii';
 import CsvExportModal from './CsvExportModal';
@@ -56,15 +58,16 @@ import CsvExportModal from './CsvExportModal';
 interface TenantsViewProps {
   tenants: Tenant[];
   searchTerm: string;
-  onUpdateTenant: (updatedTenant: Tenant) => void;
+  onUpdateTenant: (updatedTenant: Tenant) => Promise<void> | void;
   onDeleteTenant?: (tenantId: string) => void;
   onAddActivity: (type: 'tenant' | 'billing' | 'addon' | 'ticket' | 'notification', action: string, details: string) => void;
   onOpenQuickAddTenant?: () => void;
   extensionRequests?: ContractExtensionRequest[];
-  onApproveExtensionRequest?: (requestId: string) => void;
-  onRejectExtensionRequest?: (requestId: string, notes?: string) => void;
+  onApproveExtensionRequest?: (requestId: string, options?: { customEndDate?: string; durationMonths?: number; reviewNotes?: string; updateDepositIfApplicable?: boolean }) => Promise<any> | void;
+  onRejectExtensionRequest?: (requestId: string, notes?: string) => Promise<any> | void;
   invoices?: Invoice[];
   tickets?: SupportTicket[];
+  settings?: AppSettings;
 }
 
 export type SortColumn = 'name' | 'room' | 'status';
@@ -77,7 +80,7 @@ export interface SortRule {
 export default function TenantsView({ 
   tenants, 
   searchTerm, 
-  onUpdateTenant, 
+  onUpdateTenant: persistTenant, 
   onDeleteTenant,
   onAddActivity,
   onOpenQuickAddTenant,
@@ -85,7 +88,8 @@ export default function TenantsView({
   onApproveExtensionRequest,
   onRejectExtensionRequest,
   invoices = [],
-  tickets = []
+  tickets = [],
+  settings
 }: TenantsViewProps) {
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(tenants[0]?.id || null);
   const [expandedTenantId, setExpandedTenantId] = useState<string | null>(null);
@@ -254,6 +258,13 @@ export default function TenantsView({
   const { showToast, ToastElement } = useToast();
   const { promptDialog, confirmDialog, DialogElement } = useDialog();
 
+  // Guard non-awaited callers so backend failures show an error toast cleanly
+  const onUpdateTenant = (updatedTenant: Tenant) => {
+    return Promise.resolve(persistTenant(updatedTenant)).catch((err: any) => {
+      showToast(err?.message || 'Failed to save changes. Reverted to server state.', 'error');
+    });
+  };
+
   const handleSendOnboardingLink = async (tenantId: string, email: string, name: string) => {
     try {
       showToast(`Sending onboarding email to ${name}...`, 'info');
@@ -284,7 +295,6 @@ export default function TenantsView({
       if (onDeleteTenant) {
         await onDeleteTenant(selectedTenant.id);
       }
-      onAddActivity('tenant', 'Deleted Client', `Admin permanently removed resident ${selectedTenant.name} from the leaseholder registry.`);
       setSelectedTenantId(null);
       showToast(`Resident ${selectedTenant.name} has been permanently deleted.`, 'info');
     } catch (e: any) {
@@ -433,7 +443,7 @@ export default function TenantsView({
     }
   }, [selectedTenantId, tenants]);
 
-  const handleSavePrices = (e: React.FormEvent) => {
+  const handleSavePrices = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTenant) return;
 
@@ -445,14 +455,18 @@ export default function TenantsView({
       oneTimeAdminFee: editAdminFee,
     };
 
-    onUpdateTenant(updated);
-    setIsEditingPrices(false);
-    showToast(`Lease rates for ${selectedTenant.name} updated: Rent €${editMonthlyRent.toFixed(2)}, Deposit €${editDepositAmount.toFixed(2)}.`, 'success');
-    onAddActivity(
-      'tenant',
-      'Updated Lease Pricing',
-      `Admin updated lease rates for ${selectedTenant.name}: Rent €${editMonthlyRent.toFixed(2)}/mo, Deposit €${editDepositAmount.toFixed(2)} (${editDepositStatus}), Move-in Fee €${editAdminFee.toFixed(2)}.`
-    );
+    try {
+      await persistTenant(updated);
+      setIsEditingPrices(false);
+      showToast(`Lease rates for ${selectedTenant.name} updated: Rent €${editMonthlyRent.toFixed(2)}, Deposit €${editDepositAmount.toFixed(2)}.`, 'success');
+      onAddActivity(
+        'tenant',
+        'Updated Lease Pricing',
+        `Admin updated lease rates for ${selectedTenant.name}: Rent €${editMonthlyRent.toFixed(2)}/mo, Deposit €${editDepositAmount.toFixed(2)} (${editDepositStatus}), One-Time Admin Fee €${editAdminFee.toFixed(2)}.`
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update lease pricing.', 'error');
+    }
   };
 
   // Document Vault preview states
@@ -518,6 +532,8 @@ export default function TenantsView({
   const [recentCheckOutPhotos, setRecentCheckOutPhotos] = useState<string[]>([]);
   const [pendingCheckOutTenant, setPendingCheckOutTenant] = useState<Tenant | null>(null);
   const [isConfirmingCheckOut, setIsConfirmingCheckOut] = useState(false);
+  const [acknowledgeCheckoutOpenBalances, setAcknowledgeCheckoutOpenBalances] = useState(false);
+  const [processingExtensionId, setProcessingExtensionId] = useState<string | null>(null);
   const [uploadDocType, setUploadDocType] = useState<'contract' | 'id' | 'other'>('contract');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const detailViewRef = useRef<HTMLDivElement>(null);
@@ -552,6 +568,13 @@ export default function TenantsView({
     try {
       const formData = new FormData();
       formData.append('file', file);
+      if (uploadDocType === 'id' || isIdentityDocName(file.name)) {
+        formData.append('category', 'identity');
+      } else if (uploadDocType === 'contract') {
+        formData.append('category', 'contract');
+      } else {
+        formData.append('category', 'compliance');
+      }
 
       const res = await fetch('/api/upload', {
         method: 'POST',
@@ -568,7 +591,7 @@ export default function TenantsView({
       const downloadUrl = result.downloadUrl || result.url;
       const originalName = result.name || file.name;
       const sizeStr = result.size || `${(file.size / 1024).toFixed(1)} KB`;
-      const uploadDate = result.uploadedAt || new Date().toISOString().split('T')[0];
+      const uploadDate = result.uploadedAt || getTodayIsoDate();
 
       if (uploadDocType === 'contract') {
         const updated: Tenant = {
@@ -576,6 +599,8 @@ export default function TenantsView({
           contractFileName: originalName,
           contractUrl: fileUrl,
           contractDownloadUrl: downloadUrl,
+          contractVerificationStatus: 'pending',
+          contractRejectionReason: undefined,
           contractVerified: undefined
         };
         onUpdateTenant(updated);
@@ -593,6 +618,7 @@ export default function TenantsView({
           idDocumentDownloadUrl: downloadUrl,
           idUploadedAt: nowIso,
           idVerificationStatus: 'pending',
+          idRejectionReason: undefined,
           idDocumentVerified: undefined,
           piiReviewed: false,
           piiReviewedAt: undefined,
@@ -693,6 +719,10 @@ export default function TenantsView({
           showToast(`"${file.name}" is not an image. Only photos are supported for inspections.`, 'warning');
           continue;
         }
+        if (isIdentityDocName(file.name)) {
+          showToast(`"${file.name}" appears to be an identity document. Please upload IDs/passports strictly in the Document Vault.`, 'warning');
+          continue;
+        }
 
         const formData = new FormData();
         formData.append('file', file);
@@ -717,27 +747,39 @@ export default function TenantsView({
 
       if (uploadedUrls.length > 0) {
         if (type === 'checkIn') {
-          const updated: Tenant = {
-            ...selectedTenant,
-            checkInImages: [...(selectedTenant.checkInImages || []), ...uploadedUrls],
-          };
-          onUpdateTenant(updated);
-          showToast(`Uploaded ${uploadedUrls.length} check-in photo(s) to Cloudinary.`, 'success');
-          onAddActivity('tenant', 'Uploaded Handover Photo', `Admin uploaded ${uploadedUrls.length} check-in photo(s) for ${selectedTenant.name}.`);
+          const existingCi = selectedTenant.checkInImages || [];
+          const uniqueUrls = uploadedUrls.filter(url => !existingCi.includes(url));
+          if (uniqueUrls.length === 0) {
+            showToast('Selected photo(s) already exist in Check-In Photos.', 'info');
+          } else {
+            const updated: Tenant = {
+              ...selectedTenant,
+              checkInImages: [...existingCi, ...uniqueUrls],
+            };
+            onUpdateTenant(updated);
+            showToast(`Uploaded ${uniqueUrls.length} check-in photo(s).`, 'success');
+            onAddActivity('tenant', 'Uploaded Handover Photo', `Admin uploaded ${uniqueUrls.length} check-in photo(s) for ${selectedTenant.name}.`);
+          }
         } else {
-          const updated: Tenant = {
-            ...selectedTenant,
-            checkOutImages: [...(selectedTenant.checkOutImages || []), ...uploadedUrls],
-          };
-          onUpdateTenant(updated);
-          showToast(`Uploaded ${uploadedUrls.length} check-out photo(s) to Cloudinary.`, 'success');
-          onAddActivity('tenant', 'Uploaded Handover Photo', `Admin uploaded ${uploadedUrls.length} check-out photo(s) for ${selectedTenant.name}.`);
-
-          // If resident is not already checked out, prompt for check-out confirmation modal
-          if (selectedTenant.status !== 'Checked-Out') {
-            setRecentCheckOutPhotos(uploadedUrls);
-            setPendingCheckOutTenant(updated);
+          const existingCi = selectedTenant.checkInImages || [];
+          const existingCo = selectedTenant.checkOutImages || [];
+          const uniqueCoUrls = uploadedUrls.filter(url => !existingCo.includes(url) && !existingCi.includes(url));
+          if (uniqueCoUrls.length === 0) {
+            showToast('Skipped duplicate photo(s) already present in check-in/check-out gallery.', 'warning');
+          } else if (selectedTenant.status !== 'Checked-Out') {
+            // Do not mutate resident checkOutImages or initiate check-out until staff confirms in the modal
+            setRecentCheckOutPhotos(uniqueCoUrls);
+            setPendingCheckOutTenant(selectedTenant);
+            setAcknowledgeCheckoutOpenBalances(false);
             setShowCheckOutConfirmationModal(true);
+          } else {
+            const updated: Tenant = {
+              ...selectedTenant,
+              checkOutImages: [...existingCo, ...uniqueCoUrls],
+            };
+            onUpdateTenant(updated);
+            showToast(`Uploaded ${uniqueCoUrls.length} check-out photo(s).`, 'success');
+            onAddActivity('tenant', 'Uploaded Handover Photo', `Admin uploaded ${uniqueCoUrls.length} check-out photo(s) for ${selectedTenant.name}.`);
           }
         }
       }
@@ -757,7 +799,7 @@ export default function TenantsView({
     if (!pendingCheckOutTenant) return;
     setIsConfirmingCheckOut(true);
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayIsoDate();
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
 
     try {
@@ -792,6 +834,7 @@ export default function TenantsView({
         finalDeparture: { status: 'Pending' as const },
       };
       const updatedChecklist: TenantVerificationChecklist = {
+        ...(checkoutApiResult?.tenant?.verificationChecklist || {}),
         ...currentChecklist,
         finalDeparture: {
           status: 'Approved',
@@ -800,30 +843,49 @@ export default function TenantsView({
         },
       };
 
+      const mergedCheckOutImages = Array.from(
+        new Set([...(pendingCheckOutTenant.checkOutImages || []), ...recentCheckOutPhotos])
+      );
+      const existingHistory = Array.isArray(pendingCheckOutTenant.stayHistory) ? [...pendingCheckOutTenant.stayHistory] : [];
+      const nextHistory = [
+        ...existingHistory,
+        {
+          type: 'checkout',
+          fromEnd: pendingCheckOutTenant.contractEndDate || undefined,
+          toEnd: todayStr,
+          roomNumber: pendingCheckOutTenant.roomNumber || undefined,
+          updatedAt: new Date().toISOString(),
+          updatedBy: 'Staff Admin',
+          notes: `Checked out with ${recentCheckOutPhotos.length} inspection photo(s)`,
+        },
+      ];
+
       const updatedTenant: Tenant = {
         ...pendingCheckOutTenant,
+        checkOutImages: mergedCheckOutImages,
+        stayHistory: nextHistory,
         status: 'Checked-Out',
         checkedOutAt: todayStr,
         dataRetentionDays: 30,
         scheduledDataPurgeDate: purgeDate30Str,
         verificationChecklist: updatedChecklist,
-        ...(checkoutApiResult?.tenant ? {
-          retentionPreferenceToken: checkoutApiResult.tenant.retentionPreferenceToken,
-        } : {}),
       };
 
-      await onUpdateTenant(updatedTenant);
-      onAddActivity(
-        'tenant',
-        'Resident Checked Out',
-        `Staff confirmed check-out for ${pendingCheckOutTenant.name} (Unit ${pendingCheckOutTenant.roomNumber}) following upload of ${recentCheckOutPhotos.length} check-out inspection photo(s).`
-      );
+      await persistTenant(updatedTenant);
+      if (!checkoutApiResult) {
+        onAddActivity(
+          'tenant',
+          'Resident Checked Out',
+          `Staff confirmed check-out for ${pendingCheckOutTenant.name} (${formatSuiteLabel(pendingCheckOutTenant.roomNumber)}) following upload of ${recentCheckOutPhotos.length} check-out inspection photo(s).`
+        );
+      }
 
       showToast(`Resident ${pendingCheckOutTenant.name} checked out successfully. Moved to Checked-Out.`, 'success');
       setFilterStatus('Checked-Out');
       setShowCheckOutConfirmationModal(false);
       setPendingCheckOutTenant(null);
       setRecentCheckOutPhotos([]);
+      setAcknowledgeCheckoutOpenBalances(false);
     } catch (err: any) {
       console.error('Check-out confirmation failed:', err);
       showToast(`Check-out failed: ${err.message || 'Server error'}`, 'error');
@@ -834,9 +896,10 @@ export default function TenantsView({
 
   const handleCancelCheckOutModal = () => {
     setShowCheckOutConfirmationModal(false);
-    showToast(`Check-out photos saved. ${pendingCheckOutTenant?.name || 'Resident'} remains Checked-In.`, 'info');
+    showToast(`Check-out cancelled. ${pendingCheckOutTenant?.name || 'Resident'} remains Checked-In.`, 'info');
     setPendingCheckOutTenant(null);
     setRecentCheckOutPhotos([]);
+    setAcknowledgeCheckoutOpenBalances(false);
   };
 
   const handleSelectTenant = (tenantId: string) => {
@@ -858,7 +921,13 @@ export default function TenantsView({
     const matchesSearch = !q || name.includes(q) || id.includes(q) || room.includes(q) || bldg.includes(q);
     
     if (!matchesSearch) return false;
-    if (filterStatus !== 'All' && t.status !== filterStatus) return false;
+    if (filterStatus === 'Ended Leases') {
+      if (!(t.status === 'Checked-In' && Boolean(t.contractEndDate) && t.contractEndDate < getTodayIsoDate())) {
+        return false;
+      }
+    } else if (filterStatus !== 'All' && t.status !== filterStatus) {
+      return false;
+    }
 
     // Calendar Date Filtering (Check-in, Check-out, or Active Stay Period)
     if (dateFilterStart || dateFilterEnd) {
@@ -913,9 +982,10 @@ export default function TenantsView({
     return "Standard long-stay (2x Rent Deposit)";
   };
 
-  // Toggle Extra Person Surcharge (€85/mo)
+  // Toggle Extra Person Surcharge
   const handleToggleExtraPerson = () => {
     if (!selectedTenant) return;
+    const surcharge = settings?.pricingTiers?.extraPersonSurcharge ?? 100;
 
     const updated: Tenant = {
       ...selectedTenant,
@@ -927,7 +997,7 @@ export default function TenantsView({
     onAddActivity(
       'billing', 
       'Co-occupancy Surcharge Modified', 
-      `${selectedTenant.name}: Surcharge of €85.00/month ${!selectedTenant.hasExtraPerson ? 'ENABLED' : 'DISABLED'}.`
+      `${selectedTenant.name}: Surcharge of €${surcharge.toFixed(2)}/month ${!selectedTenant.hasExtraPerson ? 'ENABLED' : 'DISABLED'}.`
     );
   };
 
@@ -980,6 +1050,12 @@ export default function TenantsView({
                 <h3 className="text-xs font-bold text-brand-dark uppercase tracking-wide flex items-center gap-1.5 font-sans">
                   <Sparkles className="h-4.5 w-4.5 text-brand-primary" />
                   <span>Stay Extension Requests</span>
+                  <HelpTooltip
+                    title="Stay Extension Approval Queue"
+                    description="Review resident-submitted extension requests here. Approving updates Contract End date, lease duration, and Stay History immediately."
+                    docId="staff-tenants"
+                    context="staff"
+                  />
                 </h3>
               </div>
               <span className="px-2 py-0.5 bg-amber-50 text-amber-700 text-[10px] font-bold border border-amber-200 rounded-lg">
@@ -1002,13 +1078,13 @@ export default function TenantsView({
                   <div className="flex items-start justify-between gap-3 flex-wrap sm:flex-nowrap">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-brand-dark">{req.tenantName}</span>
+                        <span className="text-xs font-bold text-brand-dark">{req.tenantName || 'Resident'}</span>
                         <span className="text-[10px] bg-white border border-brand-border text-brand-secondary px-1.5 py-0.5 rounded font-mono">
-                          {req.roomNumber} ({req.building})
+                          {formatSuiteLabel(req.roomNumber)} ({req.building || 'Seven Rocks'})
                         </span>
                       </div>
                       <p className="text-[10px] text-brand-secondary">
-                        Current lease checkout: <span className="font-semibold font-mono text-brand-dark">{req.currentEndDate}</span> &rarr; Proposed checkout: <span className="font-semibold font-mono text-brand-primary">{req.newEndDate}</span>
+                        Current lease checkout: <span className="font-semibold font-mono text-brand-dark">{formatDisplayDate(req.currentEndDate)}</span> &rarr; Proposed checkout: <span className="font-semibold font-mono text-brand-primary">{formatDisplayDate(req.newEndDate)}</span>
                       </p>
                       <p className="text-[10px] text-brand-dark">
                         Requested stay addition: <span className="font-bold">+{req.requestedDurationMonths} Months</span>
@@ -1022,7 +1098,7 @@ export default function TenantsView({
 
                     <div className="flex flex-col items-end justify-between self-stretch shrink-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-[9px] font-mono text-brand-stone">Submitted: {req.requestDate}</span>
+                        <span className="text-[9px] font-mono text-brand-stone">Submitted: {formatDisplayDate(req.requestDate)}</span>
                         <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border transition-all duration-500 ease-in-out ${
                           req.status === 'Pending' 
                             ? 'bg-amber-100 text-amber-800 border-amber-200 animate-pulse' 
@@ -1038,24 +1114,45 @@ export default function TenantsView({
                         <div className="flex items-center gap-2 mt-3 sm:mt-auto">
                           {onRejectExtensionRequest && (
                             <button
+                              type="button"
+                              disabled={processingExtensionId === req.id}
                               onClick={async () => {
                                 const reason = await promptDialog("Decline Extension", "Enter rejection reason (optional):", "e.g., Suite not available");
                                 if (reason !== null) {
-                                  onRejectExtensionRequest(req.id, reason);
+                                  setProcessingExtensionId(req.id);
+                                  try {
+                                    await onRejectExtensionRequest(req.id, reason);
+                                  } finally {
+                                    setProcessingExtensionId(null);
+                                  }
                                 }
                               }}
-                              className="px-2.5 py-1 text-[10px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors cursor-pointer"
+                              className="px-2.5 py-1 text-[10px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                             >
                               Decline
                             </button>
                           )}
                           {onApproveExtensionRequest && (
                             <button
-                              onClick={() => onApproveExtensionRequest(req.id)}
-                              className="px-2.5 py-1 text-[10px] font-bold text-white bg-brand-primary hover:bg-[#4E4E37] border border-brand-primary rounded-lg transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
+                              type="button"
+                              disabled={processingExtensionId === req.id}
+                              onClick={async () => {
+                                setProcessingExtensionId(req.id);
+                                try {
+                                  const res = await onApproveExtensionRequest(req.id);
+                                  if (res && res.success === false) {
+                                    showToast(res.error || 'Could not approve extension request.', 'error');
+                                  } else {
+                                    showToast(`Approved stay extension for ${req.tenantName || 'resident'}.`, 'success');
+                                  }
+                                } finally {
+                                  setProcessingExtensionId(null);
+                                }
+                              }}
+                              className="px-2.5 py-1 text-[10px] font-bold text-white bg-brand-primary hover:bg-[#4E4E37] border border-brand-primary rounded-lg transition-colors cursor-pointer flex items-center gap-1 shadow-xs disabled:opacity-50"
                             >
-                              <Check className="h-3 w-3" />
-                              <span>Approve Stay</span>
+                              {processingExtensionId === req.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                              <span>{processingExtensionId === req.id ? 'Approving...' : 'Approve Stay'}</span>
                             </button>
                           )}
                         </div>
@@ -1071,19 +1168,31 @@ export default function TenantsView({
         {/* Table Filters & Control Header */}
         <div className="w-full bg-white p-4 rounded-2xl border border-brand-border flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center flex-wrap gap-2">
-            {['All', 'Checked-In', 'Pending', 'Checked-Out'].map((status) => (
-              <button
-                key={status}
-                onClick={() => setFilterStatus(status)}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  filterStatus === status
-                    ? 'bg-brand-primary text-white'
-                    : 'bg-brand-surface text-brand-secondary hover:bg-[#E5E0D8] hover:text-brand-primary border border-brand-border'
-                }`}
-              >
-                {status}
-              </button>
-            ))}
+            {['All', 'Checked-In', 'Pending', 'Ended Leases', 'Checked-Out'].map((status) => {
+              const endedCount = status === 'Ended Leases'
+                ? tenants.filter(t => t.status === 'Checked-In' && Boolean(t.contractEndDate) && t.contractEndDate < getTodayIsoDate()).length
+                : 0;
+              return (
+                <button
+                  key={status}
+                  onClick={() => setFilterStatus(status)}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                    filterStatus === status
+                      ? 'bg-brand-primary text-white'
+                      : 'bg-brand-surface text-brand-secondary hover:bg-[#E5E0D8] hover:text-brand-primary border border-brand-border'
+                  }`}
+                >
+                  <span>{status}</span>
+                  {status === 'Ended Leases' && endedCount > 0 && (
+                    <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                      filterStatus === status ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-700'
+                    }`}>
+                      {endedCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
           <div className="flex items-center flex-wrap gap-2 shrink-0">
             {/* Calendar Filter Button */}
@@ -1108,6 +1217,12 @@ export default function TenantsView({
                 </span>
               )}
             </button>
+            <HelpTooltip
+              title="Resident Directory Filters"
+              description="Filter by stay status, Check-In/Check-Out date ranges, multi-column sorting, or click any row to inspect the Resident Vault and Handover Inventory."
+              docId="staff-tenants"
+              context="staff"
+            />
             <button 
               onClick={() => setShowSortManager(!showSortManager)}
               className={`px-4 py-2 border rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1704,20 +1819,27 @@ export default function TenantsView({
                             </div>
                           </td>
                           <td className="px-6 py-4">
-                            <p className="text-xs font-bold text-brand-dark">{t.roomNumber}</p>
+                            <p className="text-xs font-bold text-brand-dark">{formatSuiteLabel(t.roomNumber)}</p>
                             <p className="text-[10px] text-brand-secondary">{t.building}</p>
                           </td>
                           <td className="px-6 py-4">
                             <div className="flex flex-col items-start space-y-1">
-                              <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 ${
-                                t.status === 'Checked-In' 
-                                  ? 'bg-brand-surface text-brand-primary border border-brand-border' 
-                                  : t.status === 'Pending'
-                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                  : 'bg-brand-bg text-brand-secondary border border-brand-border'
-                              }`}>
-                                {t.status}
-                              </span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 ${
+                                  t.status === 'Checked-In' 
+                                    ? 'bg-brand-surface text-brand-primary border border-brand-border' 
+                                    : t.status === 'Pending'
+                                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                    : 'bg-brand-bg text-brand-secondary border border-brand-border'
+                                }`}>
+                                  {t.status}
+                                </span>
+                                {t.status === 'Checked-In' && t.contractEndDate && t.contractEndDate < getTodayIsoDate() && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
+                                    Ended Lease
+                                  </span>
+                                )}
+                              </div>
                               {t.status === 'Checked-Out' && (
                                 t.dataPurgedAt ? (
                                   <span className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap">
@@ -1734,10 +1856,17 @@ export default function TenantsView({
                             </div>
                           </td>
                           <td className="px-6 py-4">
-                            <div className="flex items-center space-x-1.5">
-                              <span className="text-xs font-semibold text-brand-dark font-mono">{t.contractLengthMonths} months</span>
-                              <span className="text-[10px] text-brand-secondary font-medium">({t.contractLengthMonths >= 6 ? '>=6m' : '<6m'})</span>
-                            </div>
+                            {(() => {
+                              const exactMonths = t.contractStartDate && t.contractEndDate
+                                ? calculateLeaseMonths(t.contractStartDate, t.contractEndDate)
+                                : t.contractLengthMonths;
+                              return (
+                                <div className="flex items-center space-x-1.5">
+                                  <span className="text-xs font-semibold text-brand-dark font-mono">{exactMonths} months</span>
+                                  <span className="text-[10px] text-brand-secondary font-medium">({exactMonths >= 6 ? '>=6m' : '<6m'})</span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="px-6 py-4 text-right">
                             <button
@@ -1777,7 +1906,7 @@ export default function TenantsView({
                                     </div>
                                     <div className="flex items-center space-x-2 text-brand-dark">
                                       <Calendar className="h-3.5 w-3.5 text-brand-stone shrink-0" />
-                                      <span>Lease: <span className="font-mono font-bold text-brand-primary">{t.contractStartDate}</span> &rarr; <span className="font-mono font-bold text-brand-primary">{t.contractEndDate}</span></span>
+                                      <span>Lease: <span className="font-mono font-bold text-brand-primary">{formatDisplayDate(t.contractStartDate)}</span> &rarr; <span className="font-mono font-bold text-brand-primary">{formatDisplayDate(t.contractEndDate)}</span></span>
                                     </div>
                                     <div className="flex items-center space-x-2 text-brand-dark">
                                       <Euro className="h-3.5 w-3.5 text-brand-stone shrink-0" />
@@ -1848,15 +1977,15 @@ export default function TenantsView({
                                         <p className="text-[9px] font-bold text-brand-stone uppercase">Government ID / Passport</p>
                                         <p className="font-bold text-brand-dark truncate">
                                           {t.idDocumentUrl === PII_WIPED_LABEL || t.isPiiWiped
-                                            ? 'Passport / ID (Wiped per 48h GDPR Policy)'
-                                            : (t.idDocumentUrl || 'No ID on file')}
+                                            ? 'ID Scan Purged (48h Policy)'
+                                            : (extractDocumentFileName(t.idDocumentUrl) || 'No ID on file')}
                                         </p>
                                         <span className={`text-[9px] font-bold ${
                                           t.idVerificationStatus === 'reviewed' || t.idDocumentVerified === true || t.isPiiWiped || t.idDocumentUrl === PII_WIPED_LABEL
                                             ? 'text-emerald-700' 
                                             : !t.idDocumentUrl
                                             ? 'text-brand-stone'
-                                            : t.idDocumentVerified === false 
+                                            : t.idVerificationStatus === 'rejected'
                                             ? 'text-rose-700' 
                                             : 'text-amber-700'
                                         }`}>
@@ -1864,8 +1993,8 @@ export default function TenantsView({
                                             ? 'Reviewed ✅'
                                             : !t.idDocumentUrl
                                             ? 'Awaiting Upload'
-                                            : t.idDocumentVerified === false 
-                                            ? 'Rejected ❌' 
+                                            : t.idVerificationStatus === 'rejected'
+                                            ? `Rejected ❌${t.idRejectionReason ? ` — ${t.idRejectionReason}` : ''}` 
                                             : 'Awaiting Review (48h Window)'}
                                         </span>
                                       </div>
@@ -1876,7 +2005,7 @@ export default function TenantsView({
                                             e.stopPropagation();
                                             handleSelectTenant(t.id);
                                             openDocumentPreview(
-                                              t.idDocumentUrl.split('/').pop()?.replace(/^\d+-/, '') || t.idDocumentUrl,
+                                              extractDocumentFileName(t.idDocumentUrl) || 'Government_ID',
                                               'id',
                                               t.idDocumentUrl,
                                               undefined,
@@ -1900,16 +2029,20 @@ export default function TenantsView({
                                           {t.contractFileName || (t.contractUrl ? 'Lease_Agreement.pdf' : 'No contract on file')}
                                         </p>
                                         <span className={`text-[9px] font-bold ${
-                                          t.contractVerified 
+                                          t.contractVerified === true
                                             ? 'text-emerald-700' 
+                                            : t.contractVerificationStatus === 'rejected' || Boolean(t.contractRejectionReason)
+                                            ? 'text-rose-700'
                                             : t.contractFileName || t.contractUrl
                                             ? 'text-amber-700'
                                             : 'text-brand-stone'
                                         }`}>
-                                          {t.contractVerified 
+                                          {t.contractVerified === true
                                             ? 'Signed & Countersigned' 
+                                            : t.contractVerificationStatus === 'rejected' || Boolean(t.contractRejectionReason)
+                                            ? `Rejected ❌${t.contractRejectionReason ? ` — ${t.contractRejectionReason}` : ''}`
                                             : t.contractFileName || t.contractUrl
-                                            ? 'Draft / Awaiting Sign'
+                                            ? 'Awaiting Review'
                                             : 'Not generated / No contract'}
                                         </span>
                                       </div>
@@ -1990,7 +2123,7 @@ export default function TenantsView({
                                         .map(inv => (
                                           <div key={inv.id} className="p-2.5 bg-white border border-brand-border/50 rounded-xl flex items-center justify-between text-[11px]">
                                             <div className="space-y-0.5">
-                                              <p className="font-bold text-brand-dark font-mono">{formatId(inv.id)}</p>
+                                              <p className="font-bold text-brand-dark font-mono">{resolveInvoiceDisplayNumber(inv)}</p>
                                               <p className="text-[10px] text-brand-stone font-mono">{inv.dueDate}</p>
                                             </div>
                                             <div className="text-right space-y-1">
@@ -2111,33 +2244,40 @@ export default function TenantsView({
 
                 <form onSubmit={(e) => {
                   e.preventDefault();
-                  if (!assignRoomNum.trim()) {
+                  const normalizedRoom = normalizeRoomInput(assignRoomNum);
+                  if (!normalizedRoom) {
                     showToast('Please enter a valid Room/Suite number.', 'error');
                     return;
                   }
-                  const checkinDate = new Date(assignStartDate);
-                  const checkoutDate = new Date(assignEndDate);
-                  
-                  if (checkoutDate.getTime() <= checkinDate.getTime()) {
+                  if (!assignStartDate || !assignEndDate || assignEndDate <= assignStartDate) {
                     showToast('Check-out date must be after check-in date.', 'error');
                     return;
                   }
 
-                  const diffMs = checkoutDate.getTime() - checkinDate.getTime();
-                  const calculatedLength = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24 * 30.4)));
+                  const exactLength = calculateLeaseMonths(assignStartDate, assignEndDate);
+                  if (settings?.lockSingleUseTermsTo6Months && exactLength < 6) {
+                    showToast(`Minimum 6-month lease lock is enabled in Settings (selected: ${exactLength} months).`, 'warning');
+                    return;
+                  }
+
+                  const calculatedLengthInt = Math.max(1, Math.round(exactLength));
+                  const effectiveMonthlyRent = selectedTenant.monthlyRent > 0
+                    ? selectedTenant.monthlyRent
+                    : getDefaultMonthlyRentForPropertyType(assignPropertyType);
                   const calculatedDeposit = FEATURES.automaticFinancialCalculations
-                    ? selectedTenant.monthlyRent * (calculatedLength < 6 ? 1.5 : 2)
+                    ? effectiveMonthlyRent * (exactLength < 6 ? 1.5 : 2)
                     : (selectedTenant.depositAmount || 0);
 
                   const updated: Tenant = {
                     ...selectedTenant,
-                    roomNumber: assignRoomNum.trim(),
+                    roomNumber: normalizedRoom,
                     building: 'Seven Rocks',
                     propertyType: assignPropertyType,
                     propertyLocation: 'Seven Rocks',
                     contractStartDate: assignStartDate,
                     contractEndDate: assignEndDate,
-                    contractLengthMonths: calculatedLength,
+                    contractLengthMonths: calculatedLengthInt,
+                    monthlyRent: effectiveMonthlyRent,
                     depositAmount: calculatedDeposit,
                     status: 'Checked-In'
                   };
@@ -2145,9 +2285,9 @@ export default function TenantsView({
                   onAddActivity(
                     'tenant',
                     'Assigned Unit & Checked-In',
-                    `Admin approved application & checked-in ${selectedTenant.name}. Assigned ${assignPropertyType} at Seven Rocks (Unit: ${assignRoomNum.trim()}) for dates ${assignStartDate} to ${assignEndDate} (${calculatedLength} months).`
+                    `Admin approved application & checked-in ${selectedTenant.name}. Assigned ${assignPropertyType} at Seven Rocks (${formatSuiteLabel(normalizedRoom)}) for dates ${assignStartDate} to ${assignEndDate} (${exactLength} months).`
                   );
-                  showToast(`Room ${assignRoomNum.trim()} allocated to ${selectedTenant.name}! Move-In Escrow Invoice generated.`);
+                  showToast(`${formatSuiteLabel(normalizedRoom)} allocated to ${selectedTenant.name}! Move-In Escrow Invoice generated.`);
                   setAssignRoomNum('');
                 }} className="space-y-3">
                   
@@ -2278,7 +2418,7 @@ export default function TenantsView({
                 </div>
                 <div className="flex items-center space-x-2 text-xs text-brand-secondary">
                   <MapPin className="h-3.5 w-3.5 text-brand-stone" />
-                  <span className="font-semibold text-brand-dark">{selectedTenant.roomNumber || 'No unit assigned'}</span>
+                  <span className="font-semibold text-brand-dark">{selectedTenant.roomNumber ? formatSuiteLabel(selectedTenant.roomNumber) : 'No unit assigned'}</span>
                   <span className="text-[10px] text-brand-stone font-medium">
                     ({selectedTenant.propertyType || 'Standard Studio 33m2'} • {selectedTenant.propertyLocation || selectedTenant.building || 'Seven Rocks'})
                   </span>
@@ -2286,19 +2426,61 @@ export default function TenantsView({
                 <div className="flex items-center space-x-2 text-xs text-brand-secondary">
                   <Calendar className="h-3.5 w-3.5 text-brand-stone" />
                   <span className="font-semibold text-brand-dark">
-                    {selectedTenant.contractStartDate} to {selectedTenant.contractEndDate}
+                    {formatDisplayDate(selectedTenant.contractStartDate)} to {formatDisplayDate(selectedTenant.contractEndDate)}
                   </span>
                   <span className="text-[10px] text-brand-stone font-medium">
-                    ({selectedTenant.contractLengthMonths} mo)
+                    ({selectedTenant.contractStartDate && selectedTenant.contractEndDate ? calculateLeaseMonths(selectedTenant.contractStartDate, selectedTenant.contractEndDate) : selectedTenant.contractLengthMonths} mo)
                   </span>
                 </div>
               </div>
             </div>
 
+            {/* Stay History Timeline */}
+            <div className="space-y-2.5 bg-brand-surface/20 p-4 rounded-2xl border border-brand-border">
+              <div className="flex items-center justify-between">
+                <h5 className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Stay & Extension History</h5>
+                <span className="text-[9px] font-mono font-semibold text-brand-secondary">
+                  {(selectedTenant.stayHistory?.length || 0) > 0 ? `${selectedTenant.stayHistory!.length} event(s)` : 'Initial Term'}
+                </span>
+              </div>
+              {selectedTenant.stayHistory && selectedTenant.stayHistory.length > 0 ? (
+                <div className="space-y-1.5 text-[11px]">
+                  {selectedTenant.stayHistory.map((item, idx) => (
+                    <div key={`stay-${idx}`} className="p-2 bg-white rounded-lg border border-brand-border/60 flex items-start justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-brand-dark uppercase text-[9px] px-1.5 py-0.5 rounded bg-brand-surface border border-brand-border mr-1.5">
+                          {item.type}
+                        </span>
+                        <span className="font-mono text-brand-primary font-semibold">
+                          {item.fromEnd ? `${formatDisplayDate(item.fromEnd)} → ` : ''}{item.toEnd ? formatDisplayDate(item.toEnd) : '—'}
+                        </span>
+                        {item.notes && <p className="text-[10px] text-brand-secondary mt-0.5">{item.notes}</p>}
+                      </div>
+                      <span className="text-[9px] text-brand-stone font-mono shrink-0">
+                        {item.updatedBy || 'Staff'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-brand-secondary">
+                  Initial lease window: <span className="font-mono font-semibold">{formatDisplayDate(selectedTenant.contractStartDate)} → {formatDisplayDate(selectedTenant.contractEndDate)}</span>
+                </p>
+              )}
+            </div>
+
             {/* Interactive Document & Contract Vault */}
             <div className="space-y-4 bg-brand-surface/30 p-4 rounded-2xl border border-brand-border">
               <div className="flex items-center justify-between">
-                <h5 className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Document & Contract Vault</h5>
+                <div className="flex items-center gap-1.5">
+                  <h5 className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Document & Contract Vault</h5>
+                  <HelpTooltip
+                    title="Document Vault & 48h ID Wipe"
+                    description="Store lease agreements and inspect resident identity documents. Under Austrian GDPR policy, ID scans are auto-wiped within 48 hours of upload."
+                    docId="staff-tenants"
+                    context="staff"
+                  />
+                </div>
                 <span className="text-[9px] font-bold bg-brand-primary text-[#F9F8F6] px-2.5 py-1 rounded-full font-mono whitespace-nowrap shrink-0">
                   {(selectedTenant.idDocumentUrl && selectedTenant.idDocumentUrl !== '' ? 1 : 0) + (selectedTenant.contractFileName || selectedTenant.contractUrl ? 1 : 0) + (selectedTenant.additionalDocs?.length || 0)} Documents
                 </span>
@@ -2309,9 +2491,9 @@ export default function TenantsView({
                 {/* ID Document */}
                 <div className="p-3 bg-white border border-brand-border rounded-xl flex items-center justify-between shadow-2xs hover:shadow-xs transition-shadow">
                   <div className="flex items-center space-x-2.5 min-w-0">
-                    {selectedTenant.idDocumentVerified === true ? (
+                    {selectedTenant.idDocumentVerified === true || selectedTenant.idVerificationStatus === 'reviewed' || selectedTenant.isPiiWiped || selectedTenant.idDocumentUrl === PII_WIPED_LABEL ? (
                       <ShieldCheck className="h-4.5 w-4.5 text-brand-primary shrink-0" />
-                    ) : selectedTenant.idDocumentUrl && selectedTenant.idDocumentVerified === false ? (
+                    ) : selectedTenant.idDocumentUrl && selectedTenant.idVerificationStatus === 'rejected' ? (
                       <AlertTriangle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
                     ) : selectedTenant.idDocumentUrl ? (
                       <Clock className="h-4.5 w-4.5 text-amber-500 shrink-0" />
@@ -2324,9 +2506,9 @@ export default function TenantsView({
                         {selectedTenant.dataPurgedAt ? (
                           <span className="text-rose-700 font-medium">Passport / ID &amp; Financial Data Purged (TTL Policy)</span>
                         ) : selectedTenant.idDocumentUrl === PII_WIPED_LABEL || selectedTenant.isPiiWiped ? (
-                          <span className="text-brand-dark font-medium">Passport / ID (Wiped per 48h Policy)</span>
+                          <span className="text-brand-dark font-medium">ID Scan Purged (48h Policy)</span>
                         ) : selectedTenant.idDocumentUrl ? (
-                          selectedTenant.idDocumentUrl.split('/').pop()?.replace(/^\d+-/, '') || selectedTenant.idDocumentUrl
+                          extractDocumentFileName(selectedTenant.idDocumentUrl) || 'Government_ID'
                         ) : (
                           <span className="text-brand-stone italic font-normal">No ID document uploaded yet</span>
                         )}
@@ -2342,10 +2524,15 @@ export default function TenantsView({
                             <Check className="h-3 w-3 text-emerald-600" />
                             Reviewed (Passport &amp; PII Wiped)
                           </p>
-                        ) : selectedTenant.idDocumentVerified === false ? (
-                          <p className="text-[9px] text-rose-700 font-bold flex items-center gap-1">
-                            Rejected / Action Needed
-                          </p>
+                        ) : selectedTenant.idVerificationStatus === 'rejected' ? (
+                          <div className="space-y-0.5">
+                            <p className="text-[9px] text-rose-700 font-bold flex items-center gap-1">
+                              Rejected / Action Needed
+                            </p>
+                            {selectedTenant.idRejectionReason && (
+                              <p className="text-[9px] text-rose-600 italic">{selectedTenant.idRejectionReason}</p>
+                            )}
+                          </div>
                         ) : (
                           <p className="text-[9px] text-amber-700 font-semibold flex items-center gap-1">
                             Awaiting Review (48h Auto-Wipe)
@@ -2361,7 +2548,7 @@ export default function TenantsView({
                       type="button"
                       onClick={() => {
                         openDocumentPreview(
-                          selectedTenant.idDocumentUrl.split('/').pop()?.replace(/^\d+-/, '') || selectedTenant.idDocumentUrl,
+                          extractDocumentFileName(selectedTenant.idDocumentUrl) || 'Government_ID',
                           'id',
                           selectedTenant.idDocumentUrl,
                           undefined,
@@ -2382,7 +2569,7 @@ export default function TenantsView({
                   <div className="flex items-center space-x-2.5 min-w-0">
                     {selectedTenant.contractVerified === true ? (
                       <ShieldCheck className="h-4.5 w-4.5 text-brand-primary shrink-0" />
-                    ) : (selectedTenant.contractFileName || selectedTenant.contractUrl) && selectedTenant.contractVerified === false ? (
+                    ) : (selectedTenant.contractFileName || selectedTenant.contractUrl) && (selectedTenant.contractVerificationStatus === 'rejected' || Boolean(selectedTenant.contractRejectionReason)) ? (
                       <AlertTriangle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
                     ) : selectedTenant.contractFileName || selectedTenant.contractUrl ? (
                       <Clock className="h-4.5 w-4.5 text-amber-500 shrink-0" />
@@ -2392,22 +2579,27 @@ export default function TenantsView({
                     <div className="min-w-0">
                       <p className="text-[11px] font-bold text-brand-stone uppercase tracking-wider">Lease Contract</p>
                       <p className="text-xs font-semibold text-brand-dark truncate">
-                        {selectedTenant.contractFileName || (selectedTenant.contractUrl ? 'Lease_Agreement.pdf' : (
+                        {extractDocumentFileName(selectedTenant.contractFileName || selectedTenant.contractUrl) || (
                           <span className="text-brand-stone italic font-normal">No contract on file</span>
-                        ))}
+                        )}
                       </p>
                       {selectedTenant.contractFileName || selectedTenant.contractUrl ? (
                         selectedTenant.contractVerified === true ? (
                           <p className="text-[9px] text-brand-primary font-bold flex items-center gap-1">
                             Signed & Approved
                           </p>
-                        ) : selectedTenant.contractVerified === false ? (
-                          <p className="text-[9px] text-rose-700 font-bold flex items-center gap-1">
-                            Signature Rejected
-                          </p>
+                        ) : selectedTenant.contractVerificationStatus === 'rejected' || Boolean(selectedTenant.contractRejectionReason) ? (
+                          <div className="space-y-0.5">
+                            <p className="text-[9px] text-rose-700 font-bold flex items-center gap-1">
+                              Signature Rejected
+                            </p>
+                            {selectedTenant.contractRejectionReason && (
+                              <p className="text-[9px] text-rose-600 italic">{selectedTenant.contractRejectionReason}</p>
+                            )}
+                          </div>
                         ) : (
                           <p className="text-[9px] text-amber-700 font-semibold flex items-center gap-1">
-                            Awaiting Countersign
+                            Awaiting Review
                           </p>
                         )
                       ) : (
@@ -2622,7 +2814,7 @@ export default function TenantsView({
                       setIsEditingPrices(true);
                     }}
                     className="px-2.5 py-1 text-[10px] font-bold text-brand-primary hover:bg-brand-surface rounded-lg border border-brand-border flex items-center gap-1 cursor-pointer transition-colors"
-                    title="Edit monthly rent, security deposit and move-in fees"
+                    title="Edit monthly rent, security deposit and one-time admin fee"
                   >
                     <Pencil className="h-3 w-3" />
                     <span>Edit Prices</span>
@@ -2651,7 +2843,7 @@ export default function TenantsView({
                     <div className="space-y-0.5">
                       <span className="text-brand-secondary flex items-center gap-1">
                         Extra Person Surcharge 
-                        <span className="text-[10px] font-bold text-brand-stone">(€85.00/mo)</span>
+                        <span className="text-[10px] font-bold text-brand-stone">(€{(settings?.pricingTiers?.extraPersonSurcharge ?? 100).toFixed(2)}/mo)</span>
                       </span>
                       {selectedTenant.hasExtraPerson && (
                         <p className="text-[10px] text-brand-primary font-medium font-serif italic">Co-occupant active</p>
@@ -2691,7 +2883,7 @@ export default function TenantsView({
                   {/* Move in Admin Fee */}
                   <div className="flex justify-between py-2">
                     <div className="space-y-0.5">
-                      <span className="text-brand-secondary">One-time Move-in Fee</span>
+                      <span className="text-brand-secondary">One-Time Admin Fee</span>
                       <p className="text-[9px] text-brand-stone font-medium">Standard institutional setup</p>
                     </div>
                     <div className="text-right">
@@ -2825,7 +3017,15 @@ export default function TenantsView({
             {/* Property Handover, Inspection Photos & Suite Inventory Registry */}
             <div className="space-y-4 bg-brand-surface/30 p-4 rounded-2xl border border-brand-border">
               <div className="flex items-center justify-between border-b border-brand-border/60 pb-2.5">
-                <h5 className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Handover & Suite Inventory Manager</h5>
+                <div className="flex items-center gap-1.5">
+                  <h5 className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Handover & Suite Inventory Manager</h5>
+                  <HelpTooltip
+                    title="Handover Inspection & Photos"
+                    description="Log suite fixtures and upload check-in/check-out condition photos. Avoid capturing personal papers or individuals; photos purge 30-90 days after check-out."
+                    docId="staff-tenants"
+                    context="staff"
+                  />
+                </div>
                 <span className="text-[9px] font-bold bg-[#EAE8E1] border border-[#DCDAD2] text-brand-primary px-2.5 py-1 rounded-full font-mono whitespace-nowrap shrink-0">
                   {(selectedTenant.inventoryItems || []).reduce((sum, item) => sum + item.quantity, 0)} Items Registered
                 </span>
@@ -3165,10 +3365,18 @@ export default function TenantsView({
             <div className="pt-4 border-t border-brand-border">
               <div className="p-3.5 bg-brand-surface/60 rounded-xl border border-brand-border flex items-start space-x-3 text-xs">
                 <AlertCircle className="h-4 w-4 text-brand-stone shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-bold text-brand-dark">Direct Lease Changes Restricted</p>
+                <div className="space-y-1 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <p className="font-bold text-brand-dark">Managing Stay Extensions &amp; Departures</p>
+                    <HelpTooltip
+                      title="Where to Extend or Modify a Lease"
+                      description="Approve resident extension requests in the queue above, or issue a direct lease extension in Staff Verification or Document Generator (Contract Extension Addendum)."
+                      docId="staff-verification"
+                      context="staff"
+                    />
+                  </div>
                   <p className="text-[11px] text-brand-secondary leading-relaxed">
-                    Contract modifications, stay extensions, and lease terminations cannot be initiated directly. Residents must submit formal extension requests or departure notices through support tickets or the resident portal for administrative review.
+                    Approve or decline resident-submitted extension requests in the Stay Extension Requests queue above, or extend leases directly via <strong>Staff Verification</strong> or <strong>Document Generator (Contract Extension Addendum)</strong>. Early departure requests are initiated by residents in their portal.
                   </p>
                 </div>
               </div>
@@ -3192,14 +3400,20 @@ export default function TenantsView({
             activePreviewDoc.fileUrl.startsWith('data:')
           )
         );
+        const cleanPreviewUrl = activePreviewDoc.fileUrl ? activePreviewDoc.fileUrl.split('?')[0] : '';
+        const urlSearchParams = activePreviewDoc.fileUrl && activePreviewDoc.fileUrl.includes('?')
+          ? activePreviewDoc.fileUrl.split('?')[1].toLowerCase()
+          : '';
         const isPdf = Boolean(
-          (activePreviewDoc.fileUrl && activePreviewDoc.fileUrl.toLowerCase().includes('.pdf')) ||
+          cleanPreviewUrl.toLowerCase().includes('.pdf') ||
+          urlSearchParams.includes('.pdf') ||
           (activePreviewDoc.fileName && activePreviewDoc.fileName.toLowerCase().endsWith('.pdf')) ||
           activePreviewDoc.fileType?.includes('pdf') ||
           activePreviewDoc.fileUrl?.startsWith('data:application/pdf')
         );
         const isImage = Boolean(
-          (activePreviewDoc.fileUrl && /\.(png|jpe?g|webp|gif|svg)$/i.test(activePreviewDoc.fileUrl)) ||
+          (/\.(png|jpe?g|webp|gif|svg)$/i.test(cleanPreviewUrl)) ||
+          (/\.(png|jpe?g|webp|gif|svg)(&|$)/i.test(urlSearchParams)) ||
           (activePreviewDoc.fileName && /\.(png|jpe?g|webp|gif|svg)$/i.test(activePreviewDoc.fileName)) ||
           activePreviewDoc.fileType?.startsWith('image/') ||
           activePreviewDoc.fileUrl?.startsWith('data:image/')
@@ -3476,7 +3690,7 @@ export default function TenantsView({
                         </div>
                         <div className="space-y-1">
                           <h4 className="font-bold text-slate-900 text-sm">
-                            {selectedTenant.idDocumentUrl ? `Document: ${selectedTenant.idDocumentUrl.split('/').pop()?.replace(/^\d+-/, '') || selectedTenant.idDocumentUrl}` : 'No ID Document Uploaded'}
+                            {selectedTenant.idDocumentUrl ? `Document: ${extractDocumentFileName(selectedTenant.idDocumentUrl) || 'Government_ID'}` : 'No ID Document Uploaded'}
                           </h4>
                           <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
                             {selectedTenant.idDocumentUrl 
@@ -3592,7 +3806,7 @@ export default function TenantsView({
                                 <tr className="border-b border-slate-100">
                                   <td className="p-1 px-2">Extra Person Surcharge</td>
                                   <td className="p-1 px-2 text-right">Monthly Recurring</td>
-                                  <td className="p-1 px-2 text-right font-mono">€85.00</td>
+                                  <td className="p-1 px-2 text-right font-mono">€{(settings?.pricingTiers?.extraPersonSurcharge ?? 100).toFixed(2)}</td>
                                 </tr>
                               )}
                               <tr className="border-b border-slate-100">
@@ -3710,7 +3924,7 @@ export default function TenantsView({
                       {activePreviewDoc.docType === 'id' ? (
                         selectedTenant.idVerificationStatus === 'reviewed' || selectedTenant.idDocumentVerified === true || selectedTenant.isPiiWiped || selectedTenant.idDocumentUrl === PII_WIPED_LABEL ? (
                           <span className="text-[9px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200 font-extrabold whitespace-nowrap shrink-0">Reviewed ✅</span>
-                        ) : selectedTenant.idDocumentVerified === false ? (
+                        ) : selectedTenant.idVerificationStatus === 'rejected' ? (
                           <span className="text-[9px] bg-rose-50 text-rose-700 px-2.5 py-1 rounded-full border border-rose-200 font-extrabold whitespace-nowrap shrink-0">Flagged ❌</span>
                         ) : (
                           <span className="text-[9px] bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full border border-amber-200 font-extrabold whitespace-nowrap shrink-0">Awaiting Review</span>
@@ -3718,7 +3932,7 @@ export default function TenantsView({
                       ) : activePreviewDoc.docType === 'contract' ? (
                         selectedTenant.contractVerified === true ? (
                           <span className="text-[9px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200 font-extrabold whitespace-nowrap shrink-0">Approved ✅</span>
-                        ) : selectedTenant.contractVerified === false ? (
+                        ) : selectedTenant.contractVerificationStatus === 'rejected' || Boolean(selectedTenant.contractRejectionReason) ? (
                           <span className="text-[9px] bg-rose-50 text-rose-700 px-2.5 py-1 rounded-full border border-rose-200 font-extrabold whitespace-nowrap shrink-0">Flagged ❌</span>
                         ) : (
                           <span className="text-[9px] bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full border border-amber-200 font-extrabold whitespace-nowrap shrink-0">Awaiting Review</span>
@@ -3749,13 +3963,18 @@ export default function TenantsView({
                             ...(activePreviewDoc.docType === 'id' ? { 
                               idDocumentVerified: true,
                               idVerificationStatus: 'reviewed',
+                              idRejectionReason: undefined,
                               piiReviewed: true,
                               piiReviewedAt: new Date().toISOString(),
                               piiWipedAt: new Date().toISOString(),
                               isPiiWiped: true,
                               idDocumentUrl: PII_WIPED_LABEL
                             } : {}),
-                            ...(activePreviewDoc.docType === 'contract' ? { contractVerified: true } : {}),
+                            ...(activePreviewDoc.docType === 'contract' ? {
+                              contractVerified: true,
+                              contractVerificationStatus: 'verified',
+                              contractRejectionReason: undefined,
+                            } : {}),
                             status: willBeFullyVerified && selectedTenant.status === 'Pending' ? 'Checked-In' : selectedTenant.status
                           };
                           onUpdateTenant(updated);
@@ -3823,8 +4042,16 @@ export default function TenantsView({
                           }
                           const updated: Tenant = {
                             ...selectedTenant,
-                            ...(activePreviewDoc.docType === 'id' ? { idDocumentVerified: false, idVerificationStatus: 'rejected' as const } : {}),
-                            ...(activePreviewDoc.docType === 'contract' ? { contractVerified: false } : {})
+                            ...(activePreviewDoc.docType === 'id' ? {
+                              idDocumentVerified: false,
+                              idVerificationStatus: 'rejected' as const,
+                              idRejectionReason: rejectionReason.trim(),
+                            } : {}),
+                            ...(activePreviewDoc.docType === 'contract' ? {
+                              contractVerified: false,
+                              contractVerificationStatus: 'rejected' as const,
+                              contractRejectionReason: rejectionReason.trim(),
+                            } : {})
                           };
                           onUpdateTenant(updated);
                           onAddActivity(
@@ -3890,7 +4117,7 @@ export default function TenantsView({
               <div>
                 <span className="font-bold text-sm text-brand-dark block">{pendingCheckOutTenant.name}</span>
                 <span className="text-[11px] text-brand-stone">
-                  Unit {pendingCheckOutTenant.roomNumber} &bull; {pendingCheckOutTenant.building || 'Seven Rocks'}
+                  {formatSuiteLabel(pendingCheckOutTenant.roomNumber)} &bull; {pendingCheckOutTenant.building || 'Seven Rocks'}
                 </span>
               </div>
               <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold rounded-full">
@@ -3932,9 +4159,45 @@ export default function TenantsView({
                 <span>Check-out inspection images uploaded. Has {pendingCheckOutTenant.name} checked out?</span>
               </div>
               <p className="text-[11px] text-amber-900 leading-relaxed">
-                Confirming check-out will update status to <strong>Checked-Out</strong>, move the resident to the <strong>Checked-Out</strong> directory, approve departure clearance, and start the 30/90-day privacy retention schedule.
+                Confirming check-out will attach these photos, update status to <strong>Checked-Out</strong>, move the resident to the <strong>Checked-Out</strong> directory, approve departure clearance, and start the 30/90-day privacy retention schedule.
               </p>
             </div>
+
+            {(() => {
+              const cl = pendingCheckOutTenant.verificationChecklist;
+              const openInvoices = invoices.filter(i => i.tenantId === pendingCheckOutTenant.id && i.status !== 'Paid');
+              const hasOpenCheckpoints = cl && (
+                cl.rentReceived?.status !== 'Approved' ||
+                cl.securityDeposit?.status !== 'Approved' ||
+                cl.adminFee?.status !== 'Approved'
+              );
+              if (openInvoices.length === 0 && !hasOpenCheckpoints) return null;
+              return (
+                <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl space-y-2 text-xs text-rose-900">
+                  <p className="font-bold text-rose-950 flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+                    <span>Open Balance / Verification Warning</span>
+                  </p>
+                  {openInvoices.length > 0 && (
+                    <p className="text-[11px]">
+                      <strong>{openInvoices.length} unpaid invoice(s)</strong> remain on file (€{openInvoices.reduce((s, i) => s + Number(i.totalAmount || 0), 0).toFixed(2)}).
+                    </p>
+                  )}
+                  {hasOpenCheckpoints && (
+                    <p className="text-[11px]">One or more onboarding payment checkpoints remain Pending.</p>
+                  )}
+                  <label className="flex items-start space-x-2 pt-1 border-t border-rose-200/70 cursor-pointer text-[11px] font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={acknowledgeCheckoutOpenBalances}
+                      onChange={(e) => setAcknowledgeCheckoutOpenBalances(e.target.checked)}
+                      className="mt-0.5 rounded text-rose-600 focus:ring-rose-500"
+                    />
+                    <span>Proceed with check-out despite open balances/checkpoints</span>
+                  </label>
+                </div>
+              );
+            })()}
 
             {/* Modal Actions */}
             <div className="flex space-x-3 pt-2">
@@ -3949,8 +4212,17 @@ export default function TenantsView({
               <button
                 type="button"
                 onClick={handleConfirmCheckOutFromModal}
-                disabled={isConfirmingCheckOut}
-                className="flex-1 py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-brand flex items-center justify-center space-x-1.5"
+                disabled={
+                  isConfirmingCheckOut ||
+                  ((() => {
+                    const cl = pendingCheckOutTenant.verificationChecklist;
+                    const hasOpen =
+                      invoices.some(i => i.tenantId === pendingCheckOutTenant.id && i.status !== 'Paid') ||
+                      (cl && (cl.rentReceived?.status !== 'Approved' || cl.securityDeposit?.status !== 'Approved' || cl.adminFee?.status !== 'Approved'));
+                    return Boolean(hasOpen) && !acknowledgeCheckoutOpenBalances;
+                  })())
+                }
+                className="flex-1 py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-brand flex items-center justify-center space-x-1.5 disabled:opacity-50"
               >
                 {isConfirmingCheckOut ? (
                   <>

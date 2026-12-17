@@ -35,7 +35,7 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.error('Logout error:', err);
     }
-    router.push('/');
+    router.push('/staff-login');
   };
 
   const titleMap: Record<string, string> = {
@@ -48,7 +48,8 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
     'verification': 'Staff Verification Checklist',
     'documents': 'Internal Document Generator',
     'admins': 'Staff & Admin Management',
-    'settings': 'Property Settings & Policies'
+    'settings': 'Property Settings & Policies',
+    'docs': 'App Usage Documentation'
   };
 
   return (
@@ -100,25 +101,55 @@ function DashboardLayoutContent({ children }: { children: React.ReactNode }) {
               </div>
 
               <div className="space-y-4 text-xs">
-                {ctx.policies?.map((p: any) => (
-                  <div key={`side-${p.id}`} className="space-y-1.5 p-3 bg-slate-50 rounded-xl border border-slate-100">
-                    <span className="text-[9px] font-extrabold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded uppercase">
-                      {p.category}
-                    </span>
-                    <h5 className="font-bold text-slate-800 leading-normal">{p.question}</h5>
-                    <p className="text-slate-500 leading-relaxed font-medium">{p.answer}</p>
+                {ctx.policies?.some((p: any) => p.audience === 'staff') && (
+                  <div className="space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Internal Staff SOPs</p>
+                    {ctx.policies
+                      ?.filter((p: any) => p.audience === 'staff')
+                      .map((p: any) => (
+                        <div key={`side-staff-${p.id}`} className="space-y-1.5 p-3 bg-amber-50/70 rounded-xl border border-amber-200/80">
+                          <span className="text-[9px] font-extrabold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded uppercase">
+                            {p.category} • Staff SOP
+                          </span>
+                          <h5 className="font-bold text-slate-800 leading-normal">{p.question}</h5>
+                          <p className="text-slate-600 leading-relaxed font-medium">{p.answer}</p>
+                        </div>
+                      ))}
                   </div>
-                ))}
+                )}
+                <div className="space-y-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Resident-Visible FAQs</p>
+                  {ctx.policies
+                    ?.filter((p: any) => p.audience !== 'staff')
+                    .map((p: any) => (
+                      <div key={`side-${p.id}`} className="space-y-1.5 p-3 bg-slate-50 rounded-xl border border-slate-100">
+                        <span className="text-[9px] font-extrabold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded uppercase">
+                          {p.category}
+                        </span>
+                        <h5 className="font-bold text-slate-800 leading-normal">{p.question}</h5>
+                        <p className="text-slate-500 leading-relaxed font-medium">{p.answer}</p>
+                      </div>
+                    ))}
+                </div>
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-100">
+            <div className="pt-4 border-t border-slate-100 space-y-2">
+              <button
+                onClick={() => {
+                  setShowQuickPolicyDrawer(false);
+                  router.push('/dashboard/docs');
+                }}
+                className="w-full py-2 bg-brand-surface hover:bg-[#E5E0D8] text-brand-primary border border-brand-border font-bold rounded-xl text-xs text-center block transition-colors cursor-pointer"
+              >
+                Open Interactive Usage Docs
+              </button>
               <button
                 onClick={() => {
                   setShowQuickPolicyDrawer(false);
                   router.push('/dashboard/settings');
                 }}
-                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs text-center block transition-colors"
+                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs text-center block transition-colors cursor-pointer"
               >
                 Launch Policy CMS Manager
               </button>

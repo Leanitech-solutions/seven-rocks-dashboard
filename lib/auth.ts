@@ -19,7 +19,7 @@ export interface AuthSession {
   id: string;
   email: string;
   name: string;
-  role: 'admin' | 'super_admin' | 'operations' | 'finance' | 'tenant';
+  role: 'admin' | 'super_admin' | 'operations' | 'finance' | 'staff' | 'tenant';
   department?: string[]; // e.g. ['operations','finance','housekeeping','maintenance','addons','tenants','notifications']
   iat?: number;
   exp?: number;
@@ -63,11 +63,14 @@ async function getCryptoKey(): Promise<CryptoKey> {
   );
 }
 
-/** Signs an AuthSession payload into a cryptographically secure JWT token using Web Crypto API */
-export async function signJWT(payload: Omit<AuthSession, 'iat' | 'exp'>, expiresInSeconds: number = 7 * 24 * 60 * 60): Promise<string> {
+/** Signs an arbitrary JSON payload into an HMAC-SHA256 JWT token using Web Crypto API */
+export async function signSignedToken<T extends Record<string, unknown>>(
+  payload: T,
+  expiresInSeconds: number = 600
+): Promise<string> {
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
-  const fullPayload: AuthSession = {
+  const fullPayload = {
     ...payload,
     iat: now,
     exp: now + expiresInSeconds,
@@ -84,8 +87,10 @@ export async function signJWT(payload: Omit<AuthSession, 'iat' | 'exp'>, expires
   return `${encodedHeader}.${encodedPayload}.${signature}`;
 }
 
-/** Verifies a JWT token signature & expiration using Web Crypto API */
-export async function verifyJWT(token?: string | null): Promise<AuthSession | null> {
+/** Verifies an HMAC-SHA256 JWT token signature & expiration using Web Crypto API */
+export async function verifySignedToken<T = Record<string, unknown>>(
+  token?: string | null
+): Promise<(T & { iat?: number; exp?: number }) | null> {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -95,8 +100,7 @@ export async function verifyJWT(token?: string | null): Promise<AuthSession | nu
   try {
     const key = await getCryptoKey();
     const data = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
-    
-    // Decode signature bytes
+
     let sigBase64 = signature.replace(/-/g, '+').replace(/_/g, '/');
     while (sigBase64.length % 4) sigBase64 += '=';
     const sigBin = atob(sigBase64);
@@ -108,7 +112,7 @@ export async function verifyJWT(token?: string | null): Promise<AuthSession | nu
     const isValid = await crypto.subtle.verify('HMAC', key, sigBytes, data);
     if (!isValid) return null;
 
-    const payload: AuthSession = JSON.parse(base64urlDecode(encodedPayload));
+    const payload = JSON.parse(base64urlDecode(encodedPayload)) as T & { iat?: number; exp?: number };
     const now = Math.floor(Date.now() / 1000);
 
     if (payload.exp && payload.exp < now) {
@@ -119,6 +123,16 @@ export async function verifyJWT(token?: string | null): Promise<AuthSession | nu
   } catch {
     return null;
   }
+}
+
+/** Signs an AuthSession payload into a cryptographically secure JWT token using Web Crypto API */
+export async function signJWT(payload: Omit<AuthSession, 'iat' | 'exp'>, expiresInSeconds: number = 7 * 24 * 60 * 60): Promise<string> {
+  return signSignedToken(payload as Record<string, unknown>, expiresInSeconds);
+}
+
+/** Verifies a JWT token signature & expiration using Web Crypto API */
+export async function verifyJWT(token?: string | null): Promise<AuthSession | null> {
+  return verifySignedToken<AuthSession>(token);
 }
 
 /** Parses and cryptographically verifies session cookie token (Edge compatible) */

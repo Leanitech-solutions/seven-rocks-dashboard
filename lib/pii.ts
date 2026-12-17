@@ -10,6 +10,42 @@ export const PII_RETENTION_HOURS = 48;
 export const PII_WIPED_LABEL = '[WIPED_48H_COMPLIANCE]';
 
 /**
+ * Returns true when an identity document URL points to an actual uploaded file
+ * rather than being empty or replaced with the 48-hour wiped tombstone marker.
+ */
+export function hasRealIdentityDocument(url?: string | null): boolean {
+  const trimmed = typeof url === 'string' ? url.trim() : '';
+  return Boolean(trimmed && trimmed !== PII_WIPED_LABEL);
+}
+
+const SENSITIVE_TENANT_SECRET_KEYS = [
+  'passwordHash',
+  'password_hash',
+  'onboardingToken',
+  'onboarding_token',
+  'onboardingTokenExpiresAt',
+  'onboarding_token_expires_at',
+  'resetPasswordToken',
+  'reset_password_token',
+  'resetPasswordTokenExpiresAt',
+  'reset_password_token_expires_at',
+  'retentionPreferenceToken',
+  'retention_preference_token',
+] as const;
+
+/**
+ * Strips credential hashes and secret single-use tokens (onboarding, password reset,
+ * self-service retention) before sending tenant objects to API consumers or staff views.
+ */
+export function stripTenantSecrets<T extends Record<string, any>>(rawTenant: T): T {
+  const cleaned: Record<string, any> = { ...rawTenant };
+  for (const key of SENSITIVE_TENANT_SECRET_KEYS) {
+    delete cleaned[key];
+  }
+  return cleaned as T;
+}
+
+/**
  * Verifies a resident-submitted identity document URL points strictly to an
  * authenticated proxy upload scoped under the caller's own session folder.
  */
@@ -28,7 +64,7 @@ export function isOwnedResidentIdentityUrl(urlStr: string, sessionId: string): b
 
 export interface PiiStatusInfo {
   status: 'reviewed' | 'pending' | 'rejected';
-  displayStatus: 'Reviewed' | 'Pending Review' | 'Flagged';
+  displayStatus: 'Reviewed' | 'Pending Review' | 'Flagged' | 'ID Scan Purged (48h)';
   isReviewed: boolean;
   isWiped: boolean;
   hoursRemaining: number;
@@ -177,11 +213,12 @@ export function getTenantPiiInfo(tenant: {
     };
   }
 
-  // If explicitly reviewed OR older than 48 hours from upload time
-  if (isExplicitlyReviewed || (hasAnyPendingIdentityFile && isOlder48h)) {
+  // If explicitly reviewed, already wiped, OR older than 48 hours from upload time
+  if (wasAlreadyWiped || isExplicitlyReviewed || (hasAnyPendingIdentityFile && isOlder48h)) {
+    const isReviewedClean = isExplicitlyReviewed || (!wasAlreadyWiped && !isOlder48h);
     return {
       status: 'reviewed',
-      displayStatus: 'Reviewed',
+      displayStatus: isExplicitlyReviewed ? 'Reviewed' : 'ID Scan Purged (48h)',
       isReviewed: true,
       isWiped: true,
       hoursRemaining: 0,
@@ -189,7 +226,9 @@ export function getTenantPiiInfo(tenant: {
       reviewedAt: tenant.piiReviewedAt || tenant.pii_reviewed_at || uploadedIso || (createdAtVal ? new Date(createdAtVal).toISOString() : undefined),
       wipedAt: tenant.piiWipedAt || tenant.pii_wiped_at || new Date().toISOString(),
       registrationDate: createdAtVal ? new Date(createdAtVal).toISOString() : undefined,
-      explanation: 'Passport and PII verified and securely wiped within 48 hours of upload per GDPR compliance policy.',
+      explanation: isReviewedClean
+        ? 'Passport and PII reviewed and securely wiped within 48 hours of upload per GDPR compliance policy.'
+        : 'Identity document scan automatically purged after the 48-hour retention limit per GDPR compliance policy.',
     };
   }
 
@@ -233,7 +272,7 @@ export function sanitizeTenantPii<T extends Record<string, any>>(rawTenant: T): 
 } {
   const piiInfo = getTenantPiiInfo(rawTenant);
 
-  const sanitized: any = { ...rawTenant };
+  const sanitized: any = stripTenantSecrets(rawTenant);
 
   sanitized.piiReviewed = piiInfo.isReviewed;
   sanitized.isPiiWiped = piiInfo.isWiped;
@@ -272,6 +311,18 @@ export function sanitizeTenantPii<T extends Record<string, any>>(rawTenant: T): 
   }
 
   return sanitized as any;
+}
+
+/**
+ * Filters a tenant write payload so client/staff mutations can never overwrite
+ * server-managed credential hashes, auth tokens, or primary identifiers.
+ */
+export function stripDisallowedTenantWriteFields<T extends Record<string, any>>(payload: T): Partial<T> {
+  const cleaned = stripTenantSecrets(payload) as Record<string, any>;
+  delete cleaned.id;
+  delete cleaned.userId;
+  delete cleaned.user_id;
+  return cleaned as Partial<T>;
 }
 
 /**

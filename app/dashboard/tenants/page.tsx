@@ -5,6 +5,8 @@ import TenantsView from '../../../components/TenantsView';
 import { useDashboardContext } from '../../../DashboardContext';
 import { UserPlus, X, Loader2, CheckCircle2, AlertCircle, Mail } from 'lucide-react';
 import { TableSkeleton, Skeleton } from '../../../components/Skeleton';
+import { addLeaseMonths, calculateLeaseMonths, getTodayIsoDate } from '../../../lib/dates';
+import { getDefaultMonthlyRentForPropertyType, normalizeRoomInput } from '../../../lib/formatId';
 
 type WizardStep = 'form' | 'submitting' | 'success' | 'error';
 
@@ -23,13 +25,9 @@ export default function TenantsPage() {
   const [wizRoom, setWizRoom] = useState('');
   const [wizPropertyType, setWizPropertyType] = useState('Standard Studio 33m2');
   const [wizPropertyLocation, setWizPropertyLocation] = useState('Seven Rocks');
-  const [wizRent, setWizRent] = useState(1300);
-  const [wizCheckIn, setWizCheckIn] = useState(() => new Date().toISOString().split('T')[0]);
-  const [wizCheckOut, setWizCheckOut] = useState(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + 6);
-    return d.toISOString().split('T')[0];
-  });
+  const [wizRent, setWizRent] = useState(() => getDefaultMonthlyRentForPropertyType('Standard Studio 33m2'));
+  const [wizCheckIn, setWizCheckIn] = useState(() => getTodayIsoDate());
+  const [wizCheckOut, setWizCheckOut] = useState(() => addLeaseMonths(getTodayIsoDate(), 6));
   const [wizExtraPerson, setWizExtraPerson] = useState(false);
 
   const resetWizard = () => {
@@ -39,12 +37,10 @@ export default function TenantsPage() {
     setWizRoom('');
     setWizPropertyType('Standard Studio 33m2');
     setWizPropertyLocation('Seven Rocks');
-    setWizRent(1300);
-    const today = new Date().toISOString().split('T')[0];
+    setWizRent(getDefaultMonthlyRentForPropertyType('Standard Studio 33m2'));
+    const today = getTodayIsoDate();
     setWizCheckIn(today);
-    const d = new Date();
-    d.setMonth(d.getMonth() + 6);
-    setWizCheckOut(d.toISOString().split('T')[0]);
+    setWizCheckOut(addLeaseMonths(today, 6));
     setWizExtraPerson(false);
     setWizardStep('form');
     setWizardError('');
@@ -70,22 +66,28 @@ export default function TenantsPage() {
       return;
     }
 
+    const exactMonths = calculateLeaseMonths(wizCheckIn, wizCheckOut);
+    if (ctx.settings?.lockSingleUseTermsTo6Months && exactMonths < 6) {
+      setWizardError(`Minimum 6-month stay lock is enabled in Settings (selected: ${exactMonths} months).`);
+      return;
+    }
+
     setWizardError('');
     setWizardStep('submitting');
 
     try {
       // ── Step 1: Calculate lease terms ──────────────────────────────
-      const diffMs = checkoutDate.getTime() - checkinDate.getTime();
-      const calculatedLength = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24 * 30.4)));
-      const depositMultiplier = calculatedLength < 6 ? 1.5 : 2;
-      const calculatedDeposit = wizRent * depositMultiplier;
+      const calculatedLength = Math.max(1, Math.round(exactMonths));
+      const depositMultiplier = exactMonths < 6 ? 1.5 : 2;
+      const calculatedDeposit = Math.round(wizRent * depositMultiplier);
+      const normalizedRoom = normalizeRoomInput(wizRoom);
 
       // ── Step 2: Create tenant via API ──────────────────────────────
       const tenantPayload = {
         fullName: wizName.trim(),
         email: wizEmail.trim().toLowerCase(),
         phone: wizPhone.trim(),
-        roomNumber: wizRoom.trim(),
+        roomNumber: normalizedRoom,
         propertyType: wizPropertyType,
         propertyLocation: 'Seven Rocks',
         leaseStart: wizCheckIn,
@@ -108,8 +110,10 @@ export default function TenantsPage() {
       if (!newTenant) throw new Error('Failed to create tenant record in database.');
 
       // ── Step 3: Generate move-in invoice via API ───────────────────
-      const extraSurcharge = wizExtraPerson ? 85 : 0;
-      const subtotal = wizRent + extraSurcharge + 90 + calculatedDeposit;
+      const surchargeRate = ctx.settings?.pricingTiers?.extraPersonSurcharge ?? 100;
+      const adminFeeRate = ctx.settings?.pricingTiers?.oneTimeAdminFee ?? 90;
+      const extraSurcharge = wizExtraPerson ? surchargeRate : 0;
+      const subtotal = wizRent + extraSurcharge + adminFeeRate + calculatedDeposit;
       const vatRate = 10;
       const vatAmount = parseFloat((subtotal * (vatRate / 100)).toFixed(2));
       const totalAmount = parseFloat((subtotal + vatAmount).toFixed(2));
@@ -121,7 +125,7 @@ export default function TenantsPage() {
         rentAmount: wizRent,
         extraPersonSurcharge: extraSurcharge,
         addOnTotal: 0,
-        adminFee: 90,
+        adminFee: adminFeeRate,
         depositAmount: calculatedDeposit,
         subtotal,
         vatRate,
@@ -129,7 +133,7 @@ export default function TenantsPage() {
         totalAmount,
         dueDate,
         type: 'Deposit',
-        description: `Move-In Invoice: ${calculatedLength}mo lease for ${wizRoom.trim()} — incl. first month rent, €90 admin fee, €${calculatedDeposit.toFixed(2)} security deposit${wizExtraPerson ? ', €85 co-occupancy surcharge' : ''}`,
+        description: `Move-In Invoice: ${exactMonths}mo lease for ${normalizedRoom} — incl. first month rent, €${adminFeeRate} one-time admin fee, €${calculatedDeposit.toFixed(2)} security deposit${wizExtraPerson ? `, €${surchargeRate} co-occupancy surcharge` : ''}`,
         status: 'Pending',
       };
 
@@ -140,7 +144,7 @@ export default function TenantsPage() {
       ctx.onAddActivity(
         'tenant',
         'New Lease Intake Completed',
-        `Onboarding initiated for ${newTenant.name} (${wizRoom.trim()}, ${calculatedLength}mo). Status: Pending document verification. Move-In Invoice generated. Deposit: €${calculatedDeposit.toFixed(2)}.`
+        `Onboarding initiated for ${newTenant.name} (${normalizedRoom}, ${exactMonths}mo). Status: Pending document verification. Move-In Invoice generated. Deposit: €${calculatedDeposit.toFixed(2)}.`
       );
 
       setWizardStep('success');
@@ -153,14 +157,15 @@ export default function TenantsPage() {
 
   // ── Derived intake preview ──────────────────────────────────────────
   const getIntakePreview = () => {
-    const checkinDateObj = new Date(wizCheckIn);
-    const checkoutDateObj = new Date(wizCheckOut);
-    const diffMs = checkoutDateObj.getTime() - checkinDateObj.getTime();
-    const months = isNaN(diffMs) || diffMs <= 0 ? 6 : Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24 * 30.4)));
+    const months = wizCheckIn && wizCheckOut && wizCheckOut > wizCheckIn
+      ? calculateLeaseMonths(wizCheckIn, wizCheckOut)
+      : 6;
     const depositMultiplier = months < 6 ? 1.5 : 2;
-    const deposit = wizRent * depositMultiplier;
-    const extraSurcharge = wizExtraPerson ? 85 : 0;
-    const subtotal = wizRent + extraSurcharge + 90 + deposit;
+    const deposit = Math.round(wizRent * depositMultiplier);
+    const surchargeRate = ctx.settings?.pricingTiers?.extraPersonSurcharge ?? 100;
+    const adminFeeRate = ctx.settings?.pricingTiers?.oneTimeAdminFee ?? 90;
+    const extraSurcharge = wizExtraPerson ? surchargeRate : 0;
+    const subtotal = wizRent + extraSurcharge + adminFeeRate + deposit;
     const vat = subtotal * 0.10;
     return { months, deposit, depositMultiplier, subtotal, vat, total: subtotal + vat, extraSurcharge };
   };
@@ -344,7 +349,11 @@ export default function TenantsPage() {
                   <div className="space-y-1">
                     <label className="block font-bold text-slate-600">Property Type</label>
                     <select
-                      value={wizPropertyType} onChange={e => setWizPropertyType(e.target.value)}
+                      value={wizPropertyType} onChange={e => {
+                        const nextType = e.target.value;
+                        setWizPropertyType(nextType);
+                        setWizRent(getDefaultMonthlyRentForPropertyType(nextType));
+                      }}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-semibold text-slate-700 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-300"
                     >
                       {['Small Studio 29m2', 'Standard Studio 33m2', 'Large Studio 38m2', '1BR Suite 44m2', '2BR Family Suite 64m2'].map(o => (
@@ -399,7 +408,7 @@ export default function TenantsPage() {
                       className="h-4 w-4 accent-emerald-600 cursor-pointer"
                     />
                     <label htmlFor="wizExtra" className="font-bold text-slate-600 cursor-pointer">
-                      Co-occupant (+€85/mo)
+                      Co-occupant (+€{ctx.settings?.pricingTiers?.extraPersonSurcharge ?? 100}/mo)
                     </label>
                   </div>
                 </div>

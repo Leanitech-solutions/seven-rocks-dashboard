@@ -2,12 +2,16 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { LEGAL_ENTITY } from '../lib/legalEntity';
 
 export interface LegalFooterProps {
   variant?: 'dark' | 'light' | 'compact';
   onOpenCookieNotice?: () => void;
   className?: string;
+  innerClassName?: string;
+  /** Override outer padding around footer content (defaults to 'py-4 px-4 sm:px-6'). */
+  paddingClassName?: string;
 }
 
 /**
@@ -18,8 +22,12 @@ export function LegalFooter({
   variant = 'light',
   onOpenCookieNotice,
   className = '',
+  innerClassName = 'max-w-5xl',
+  paddingClassName = 'py-4 px-4 sm:px-6',
 }: LegalFooterProps) {
   const year = new Date().getFullYear();
+  const pathname = usePathname();
+  const docsHref = pathname?.startsWith('/dashboard') ? '/dashboard/docs' : '/docs';
 
   const containerTone =
     variant === 'dark'
@@ -39,9 +47,9 @@ export function LegalFooter({
   return (
     <footer
       aria-label="Legal and Privacy Navigation"
-      className={`w-full border-t py-4 px-4 sm:px-6 text-xs ${containerTone} ${className}`}
+      className={`w-full border-t ${paddingClassName} text-xs ${containerTone} ${className}`}
     >
-      <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5">
+      <div className={`${innerClassName} mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5`}>
         <p className={`text-center sm:text-left ${mutedTone}`}>
           &copy; {year} {LEGAL_ENTITY.legalName} &middot; {LEGAL_ENTITY.fullAddress}
         </p>
@@ -50,6 +58,9 @@ export function LegalFooter({
           aria-label="Legal Links"
           className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5"
         >
+          <Link href={docsHref} className={linkTone}>
+            App User Guide
+          </Link>
           <Link href="/privacy" className={linkTone}>
             Privacy Notice (EN)
           </Link>

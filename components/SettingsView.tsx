@@ -1,4 +1,5 @@
-import { useState, FormEvent } from 'react';
+import { useState, useEffect, FormEvent } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
 import { useDialog } from '../lib/useDialog';
 import { formatId } from '../lib/formatId';
@@ -25,7 +26,7 @@ interface SettingsViewProps {
   onCreatePolicy?: (policy: Omit<PolicyFAQ, 'id'>) => void;
   onUpdatePolicy?: (policy: PolicyFAQ) => void;
   onDeletePolicy?: (id: string) => void;
-  onUpdateSettings: (updatedSettings: AppSettings) => void;
+  onUpdateSettings: (updatedSettings: AppSettings) => Promise<any> | void;
   onAddActivity: (type: 'tenant' | 'billing' | 'addon' | 'ticket' | 'notification', action: string, details: string) => void;
 }
 
@@ -42,18 +43,47 @@ export default function SettingsView({
   const { showToast, ToastElement } = useToast();
   const { confirmDialog, DialogElement } = useDialog();
   
-  // Rule Lock states local copies
+  // Rule Lock & Pricing Tier local copies
   const [lockSingleUse, setLockSingleUse] = useState(settings.lockSingleUseTermsTo6Months);
   const [enforceNotice, setEnforceNotice] = useState(settings.requiresNotice24To48Hours);
+  const [extraSurcharge, setExtraSurcharge] = useState<number>(settings.pricingTiers?.extraPersonSurcharge ?? 100);
+  const [adminFee, setAdminFee] = useState<number>(settings.pricingTiers?.oneTimeAdminFee ?? 90);
+  const [hkMonthly, setHkMonthly] = useState<number>(settings.pricingTiers?.housekeepingMonthly ?? 140);
+  const [hkBiMonthly, setHkBiMonthly] = useState<number>(settings.pricingTiers?.housekeepingBiWeekly ?? 120);
+  const [hkSingle, setHkSingle] = useState<number>(settings.pricingTiers?.housekeepingSingle ?? 40);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+
+  useEffect(() => {
+    setLockSingleUse(settings.lockSingleUseTermsTo6Months);
+    setEnforceNotice(settings.requiresNotice24To48Hours);
+    if (settings.pricingTiers) {
+      setExtraSurcharge(settings.pricingTiers.extraPersonSurcharge ?? 100);
+      setAdminFee(settings.pricingTiers.oneTimeAdminFee ?? 90);
+      setHkMonthly(settings.pricingTiers.housekeepingMonthly ?? 140);
+      setHkBiMonthly(settings.pricingTiers.housekeepingBiWeekly ?? 120);
+      setHkSingle(settings.pricingTiers.housekeepingSingle ?? 40);
+    }
+  }, [settings]);
 
   // Policy Management states
+  const [policyAudienceFilter, setPolicyAudienceFilter] = useState<'all' | 'resident' | 'staff'>('all');
   const [editingPolicy, setEditingPolicy] = useState<PolicyFAQ | null>(null);
   const [isCreatingPolicy, setIsCreatingPolicy] = useState(false);
-  const [policyForm, setPolicyForm] = useState({ category: '', question: '', answer: '' });
+  const [policyForm, setPolicyForm] = useState<{ category: string; question: string; answer: string; audience: 'resident' | 'staff' }>({
+    category: '',
+    question: '',
+    answer: '',
+    audience: 'resident',
+  });
 
   const handleEditPolicy = (p: PolicyFAQ) => {
     setEditingPolicy(p);
-    setPolicyForm({ category: p.category, question: p.question, answer: p.answer });
+    setPolicyForm({
+      category: p.category,
+      question: p.question,
+      answer: p.answer,
+      audience: p.audience === 'staff' ? 'staff' : 'resident',
+    });
   };
 
   const handleSavePolicy = () => {
@@ -66,7 +96,7 @@ export default function SettingsView({
       showToast('New policy successfully created.');
       setIsCreatingPolicy(false);
     }
-    setPolicyForm({ category: '', question: '', answer: '' });
+    setPolicyForm({ category: '', question: '', answer: '', audience: 'resident' });
   };
   
   const handleDeletePolicy = async (id: string) => {
@@ -80,24 +110,40 @@ export default function SettingsView({
     }
   };
   
-  // Handle operation toggles save
-  const handleSaveOperationalRules = () => {
-    const updatedSettings: AppSettings = {
-      ...settings,
-      lockSingleUseTermsTo6Months: lockSingleUse,
-      requiresNotice24To48Hours: enforceNotice,
-      enforceGdprAnonymization: true,
-      enableTwoFactorAuthLock: false
-    };
-    onUpdateSettings(updatedSettings);
+  // Handle operation toggles & pricing save
+  const handleSaveOperationalRules = async () => {
+    setIsSavingSettings(true);
+    try {
+      const updatedSettings: AppSettings = {
+        ...settings,
+        lockSingleUseTermsTo6Months: lockSingleUse,
+        requiresNotice24To48Hours: enforceNotice,
+        enforceGdprAnonymization: true,
+        enableTwoFactorAuthLock: false,
+        pricingTiers: {
+          extraPersonSurcharge: Number(extraSurcharge) || 100,
+          oneTimeAdminFee: Number(adminFee) || 90,
+          housekeepingMonthly: Number(hkMonthly) || 140,
+          housekeepingBiWeekly: Number(hkBiMonthly) || 120,
+          housekeepingSingle: Number(hkSingle) || 40,
+        },
+      };
+      const result: any = await onUpdateSettings(updatedSettings);
+      if (result && result.success === false) {
+        showToast(result.error || 'Failed to save property settings.', 'error');
+        return;
+      }
 
-    onAddActivity(
-      'tenant',
-      'Updated Property Operational Locks',
-      `Locked lease length: ${lockSingleUse ? 'ON' : 'OFF'}. Enforced notice: ${enforceNotice ? 'ON' : 'OFF'}. GDPR Erasure & Anonymization: MANDATORY ON.`
-    );
+      onAddActivity(
+        'tenant',
+        'Updated Property Operational Locks & Pricing',
+        `6M Stay Lock: ${lockSingleUse ? 'ON' : 'OFF'}. 24-48h Housekeeping Notice: ${enforceNotice ? 'ON' : 'OFF'}. Extra Person: €${updatedSettings.pricingTiers.extraPersonSurcharge}, Admin Fee: €${updatedSettings.pricingTiers.oneTimeAdminFee}.`
+      );
 
-    showToast('Property parameters successfully updated. Policy adjustments applied across active compliance checklist rules.');
+      showToast('Property settings and pricing tiers saved to database.');
+    } finally {
+      setIsSavingSettings(false);
+    }
   };
 
   return (
@@ -118,7 +164,15 @@ export default function SettingsView({
                   <Settings className="h-5 w-5" />
                 </div>
                 <div>
-                  <h4 className="font-bold text-brand-dark text-sm font-serif">Property Operations Rule Locking</h4>
+                  <div className="flex items-center gap-2">
+                    <h4 className="font-bold text-brand-dark text-sm font-serif">Property Operations Rule Locking</h4>
+                    <HelpTooltip
+                      title="Operational Locks & GDPR Policies"
+                      description="Toggle 6-month long-stay locks and 24-48h housekeeping notice rules, or adjust shared pricing tiers. Mandatory Austrian GDPR/DSG controls stay active."
+                      docId="staff-settings"
+                      context="staff"
+                    />
+                  </div>
                   <p className="text-[10px] text-brand-stone font-medium">Control automatic compliance validation parameters</p>
                 </div>
               </div>
@@ -200,16 +254,48 @@ export default function SettingsView({
                     Mandatory Active
                   </span>
                 </div>
+                {/* Pricing Tiers Editor */}
+                <div className="p-4 bg-brand-surface border border-brand-border rounded-xl space-y-3">
+                  <div>
+                    <span className="font-bold text-brand-dark block">Standard Pricing Tiers Configuration (€)</span>
+                    <p className="text-[11px] text-brand-secondary font-medium">
+                      Shared rates applied across lease creation, invoices, and housekeeping bookings.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase mb-1">Extra Person / Mo</label>
+                      <input type="number" min={0} step="1" value={extraSurcharge} onChange={e => setExtraSurcharge(Number(e.target.value) || 0)} className="w-full p-2 bg-white border border-brand-border rounded-lg font-mono font-bold text-xs text-brand-dark" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase mb-1">One-Time Admin Fee</label>
+                      <input type="number" min={0} step="1" value={adminFee} onChange={e => setAdminFee(Number(e.target.value) || 0)} className="w-full p-2 bg-white border border-brand-border rounded-lg font-mono font-bold text-xs text-brand-dark" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase mb-1">Cleaning (Single)</label>
+                      <input type="number" min={0} step="1" value={hkSingle} onChange={e => setHkSingle(Number(e.target.value) || 0)} className="w-full p-2 bg-white border border-brand-border rounded-lg font-mono font-bold text-xs text-brand-dark" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase mb-1">Cleaning (Bi-Monthly)</label>
+                      <input type="number" min={0} step="1" value={hkBiMonthly} onChange={e => setHkBiMonthly(Number(e.target.value) || 0)} className="w-full p-2 bg-white border border-brand-border rounded-lg font-mono font-bold text-xs text-brand-dark" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-brand-stone uppercase mb-1">Cleaning (Monthly)</label>
+                      <input type="number" min={0} step="1" value={hkMonthly} onChange={e => setHkMonthly(Number(e.target.value) || 0)} className="w-full p-2 bg-white border border-brand-border rounded-lg font-mono font-bold text-xs text-brand-dark" />
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div className="mt-6 pt-4 border-t border-brand-border flex justify-end">
               <button
                 onClick={handleSaveOperationalRules}
-                className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white border border-brand-primary font-bold rounded-xl text-xs flex items-center space-x-2 transition-colors cursor-pointer"
+                disabled={isSavingSettings}
+                className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white border border-brand-primary font-bold rounded-xl text-xs flex items-center space-x-2 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5 text-[#F5F5F0]" />
-                <span>Save Property Settings</span>
+                <span>{isSavingSettings ? 'Saving Settings...' : 'Save Property Settings'}</span>
               </button>
             </div>
 
@@ -236,9 +322,9 @@ export default function SettingsView({
                   By establishing automated system-wide locks, we protect:
                 </p>
                 <ul className="list-disc pl-4 space-y-1.5 text-brand-secondary font-medium">
-                  <li><strong className="text-brand-dark">Transparency:</strong> Fixed, published prices for extras, admin move-in fees (€90.00) and surcharges (€85.00/month).</li>
-                  <li><strong className="text-brand-dark">Flexibility:</strong> Integrated, easy extensions with auto deposit multiplier checks (1.5x vs 2x rent).</li>
-                  <li><strong className="text-brand-dark">Long-Stay:</strong> Restricting speculative overnight tourist rentals, fostering healthy residential community growth.</li>
+                  <li><strong className="text-brand-dark">Transparency:</strong> Fixed, published prices for extras, one-time admin fees (€{adminFee.toFixed(2)}) and co-occupant surcharges (€{extraSurcharge.toFixed(2)}/month).</li>
+                  <li><strong className="text-brand-dark">Flexibility:</strong> Structured stay extensions reviewed by property operations with automated deposit multiplier checks (1.5x vs 2.0x rent).</li>
+                  <li><strong className="text-brand-dark">Long-Stay:</strong> Focus on extended residential stays (minimum 6 months when locked), fostering a respectful neighborhood community.</li>
                 </ul>
               </div>
             </div>
@@ -254,27 +340,64 @@ export default function SettingsView({
 
       {/* --- TERMS & POLICIES MANAGEMENT --- */}
       <div className="mt-12 mb-8">
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div>
-            <h3 className="text-lg font-serif font-bold text-natural-dark-olive">Terms & Policies Management</h3>
-            <p className="text-xs text-brand-secondary font-medium">Update the rules and guidelines visible to tenants in their portal.</p>
+            <div className="flex items-center gap-2">
+              <h3 className="text-lg font-serif font-bold text-natural-dark-olive">Policies &amp; Resident FAQ CMS</h3>
+              <HelpTooltip
+                title="Managing Resident vs Staff FAQs"
+                description="Author separate Resident FAQs (shown on the Resident Portal) and Internal Staff SOPs (shown in the top Header Policies & FAQ drawer)."
+                docId="staff-settings"
+                context="staff"
+              />
+            </div>
+            <p className="text-xs text-brand-secondary font-medium">Manage resident portal FAQs separately from internal staff SOP guidelines.</p>
           </div>
-          <button
-            onClick={() => { setIsCreatingPolicy(true); setEditingPolicy(null); setPolicyForm({ category: 'house_rules', question: '', answer: '' }); }}
-            className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-xl text-xs flex items-center space-x-2 transition-colors"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Add New Policy</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {([
+              { id: 'all', label: 'All Policies' },
+              { id: 'resident', label: 'Resident FAQs' },
+              { id: 'staff', label: 'Internal Staff SOPs' },
+            ] as const).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setPolicyAudienceFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                  policyAudienceFilter === tab.id
+                    ? 'bg-brand-primary text-white border-brand-primary'
+                    : 'bg-brand-surface text-brand-secondary border-brand-border hover:bg-[#E5E0D8]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+            <button
+              onClick={() => { setIsCreatingPolicy(true); setEditingPolicy(null); setPolicyForm({ category: 'house_rules', question: '', answer: '', audience: policyAudienceFilter === 'staff' ? 'staff' : 'resident' }); }}
+              className="px-4 py-2 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-xl text-xs flex items-center space-x-2 transition-colors cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add New Policy</span>
+            </button>
+          </div>
         </div>
 
         <div className="space-y-4">
-          {policies.map(policy => (
+          {policies
+            .filter(p => policyAudienceFilter === 'all' || (p.audience || 'resident') === policyAudienceFilter)
+            .map(policy => (
             <div key={policy.id} className="p-4 bg-brand-surface border border-brand-border rounded-xl flex items-start justify-between">
               <div className="flex-1 mr-4">
-                <div className="flex items-center gap-2 mb-1">
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
                   <span className="px-2 py-0.5 bg-brand-primary/10 text-brand-primary text-[10px] font-bold uppercase tracking-wider rounded-md">
                     {policy.category.replace('_', ' ')}
+                  </span>
+                  <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-md border ${
+                    policy.audience === 'staff'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  }`}>
+                    {policy.audience === 'staff' ? 'Internal Staff SOP' : 'Resident FAQ'}
                   </span>
                   <h4 className="font-bold text-brand-dark text-sm">{policy.question}</h4>
                 </div>
@@ -321,18 +444,31 @@ export default function SettingsView({
             </div>
             
             <div className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-natural-dark-olive mb-1.5 uppercase tracking-wider">Category</label>
-                <select 
-                  className="w-full p-2.5 bg-white border border-[#D5D2C4] rounded-xl text-sm text-[#4E4E37] focus:border-[#7A7A5C] focus:ring-1 focus:ring-[#7A7A5C] transition-all outline-none font-medium"
-                  value={policyForm.category}
-                  onChange={e => setPolicyForm({...policyForm, category: e.target.value})}
-                >
-                  <option value="house_rules">House Rules</option>
-                  <option value="billing">Billing</option>
-                  <option value="checkin_checkout">Check-In / Check-Out</option>
-                  <option value="legal">Legal</option>
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-natural-dark-olive mb-1.5 uppercase tracking-wider">Category</label>
+                  <select 
+                    className="w-full p-2.5 bg-white border border-[#D5D2C4] rounded-xl text-sm text-[#4E4E37] focus:border-[#7A7A5C] focus:ring-1 focus:ring-[#7A7A5C] transition-all outline-none font-medium"
+                    value={policyForm.category}
+                    onChange={e => setPolicyForm({...policyForm, category: e.target.value})}
+                  >
+                    <option value="house_rules">House Rules</option>
+                    <option value="billing">Billing</option>
+                    <option value="checkin_checkout">Check-In / Check-Out</option>
+                    <option value="legal">Legal</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-natural-dark-olive mb-1.5 uppercase tracking-wider">Audience Scope</label>
+                  <select
+                    className="w-full p-2.5 bg-white border border-[#D5D2C4] rounded-xl text-sm text-[#4E4E37] focus:border-[#7A7A5C] focus:ring-1 focus:ring-[#7A7A5C] transition-all outline-none font-medium"
+                    value={policyForm.audience}
+                    onChange={e => setPolicyForm({ ...policyForm, audience: e.target.value === 'staff' ? 'staff' : 'resident' })}
+                  >
+                    <option value="resident">Resident Portal FAQ (Public)</option>
+                    <option value="staff">Internal Staff SOP (Admin Only)</option>
+                  </select>
+                </div>
               </div>
               
               <div>

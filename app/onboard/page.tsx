@@ -7,6 +7,7 @@ import { SevenRocksLogo } from '../../components/SevenRocksLogo';
 import { Skeleton } from '../../components/Skeleton';
 import { validatePasswordStrength } from '../../lib/passwordPolicy';
 import { LegalFooter } from '../../components/LegalFooter';
+import HelpTooltip from '../../components/HelpTooltip';
 
 function OnboardingContent() {
   const searchParams = useSearchParams();
@@ -130,7 +131,15 @@ function OnboardingContent() {
           </div>
           <span className="text-xl font-extrabold tracking-tight text-brand-dark font-serif uppercase">Seven Rocks</span>
         </div>
-        <p className="text-xs font-semibold text-brand-secondary tracking-widest uppercase">Resident Account Setup</p>
+        <div className="flex items-center gap-1.5">
+          <p className="text-xs font-semibold text-brand-secondary tracking-widest uppercase">Resident Account Setup</p>
+          <HelpTooltip
+            title="Account Activation via Invite Link"
+            description="Set a strong password via your secure onboarding token link, then sign in to begin the 4-Step Onboarding Journey."
+            docId="getting-started-login"
+            context="public"
+          />
+        </div>
       </div>
 
       {/* Main Card */}

@@ -396,14 +396,14 @@ export const INITIAL_INVOICES: Invoice[] = [
     date: getRelativeDateStr(-30),
     dueDate: getRelativeDateStr(-20),
     rentAmount: 1500,
-    extraPersonSurcharge: 85, // Extra person active
+    extraPersonSurcharge: 100, // Extra person active
     addOnTotal: 128, // Combo €45 + Kitchen €68 + Laundry €15
     adminFee: 0,
     depositAmount: 0,
-    subtotal: 1713,
+    subtotal: 1728,
     vatRate: 10,
-    vatAmount: 171.3,
-    totalAmount: 1884.3,
+    vatAmount: 172.8,
+    totalAmount: 1900.8,
     status: 'Paid',
     paymentMethod: 'Pay at Desk',
     paymentDate: getRelativeDateStr(-25),
@@ -440,14 +440,14 @@ export const INITIAL_INVOICES: Invoice[] = [
     date: getRelativeDateStr(-45),
     dueDate: getRelativeDateStr(-35),
     rentAmount: 1650,
-    extraPersonSurcharge: 85, // Extra person
+    extraPersonSurcharge: 100, // Extra person
     addOnTotal: 145, // Parking €95 + Fitness €50
     adminFee: 90, // One time admin fee
     depositAmount: 2475, // First month includes deposit!
-    subtotal: 4445,
+    subtotal: 4460,
     vatRate: 10,
-    vatAmount: 444.5,
-    totalAmount: 4889.5,
+    vatAmount: 446,
+    totalAmount: 4906,
     status: 'Paid',
     paymentMethod: 'Bank Transfer',
     paymentDate: getRelativeDateStr(-37),
@@ -462,14 +462,14 @@ export const INITIAL_INVOICES: Invoice[] = [
     date: getRelativeDateStr(-5),
     dueDate: getRelativeDateStr(-1),
     rentAmount: 1650,
-    extraPersonSurcharge: 85,
+    extraPersonSurcharge: 100,
     addOnTotal: 145,
     adminFee: 0,
     depositAmount: 0,
-    subtotal: 1880,
+    subtotal: 1895,
     vatRate: 10,
-    vatAmount: 188,
-    totalAmount: 2068,
+    vatAmount: 189.5,
+    totalAmount: 2084.5,
     status: 'Overdue',
     paymentMethod: undefined
   }
@@ -512,7 +512,7 @@ export const INITIAL_ACTIVITY_LOGS: ActivityLog[] = [
     id: 'LOG-001',
     timestamp: '2026-07-09T04:30:00Z',
     type: 'addon',
-    user: 'Admin (m.mahesh)',
+    user: 'System Operations',
     action: 'Approved Add-on Request',
     details: 'Yuki Sato - Combo Package (Mo - €45)'
   },
@@ -528,7 +528,7 @@ export const INITIAL_ACTIVITY_LOGS: ActivityLog[] = [
     id: 'LOG-003',
     timestamp: '2026-07-08T18:45:00Z',
     type: 'billing',
-    user: 'Admin (m.mahesh)',
+    user: 'System Operations',
     action: 'Generated Invoice INV-4411',
     details: 'David Miller - Monthly rent & surcharges'
   },
@@ -544,7 +544,7 @@ export const INITIAL_ACTIVITY_LOGS: ActivityLog[] = [
     id: 'LOG-005',
     timestamp: '2026-07-07T10:30:00Z',
     type: 'notification',
-    user: 'Admin (m.mahesh)',
+    user: 'System Operations',
     action: 'Dispatched Push Notification',
     details: '"Routine Fire Alarm Testing" to All Buildings'
   }
@@ -555,7 +555,7 @@ export const INITIAL_POLICIES: PolicyFAQ[] = [
     id: 'FAQ-1',
     category: 'Surcharges & Fees',
     question: 'Extra Person Surcharge Rule',
-    answer: 'A flat fee of €85.00/month is added to the rent if an additional person resides in the room. This must be registered with building management in advance.'
+    answer: 'A flat fee of €100.00/month is added to the rent if an additional person resides in the room. This must be registered with building management in advance.'
   },
   {
     id: 'FAQ-2',
@@ -572,8 +572,8 @@ export const INITIAL_POLICIES: PolicyFAQ[] = [
   {
     id: 'FAQ-4',
     category: 'One-Time Admin Fee',
-    question: 'Is there a contract move-in fee?',
-    answer: 'Yes, a standard non-refundable admin fee of €90.00 is billed on your first invoice to cover contract generation, keys provisioning, and greeting package setup.'
+    question: 'Is there a one-time administrative fee?',
+    answer: 'Yes, a standard non-refundable one-time admin fee of €90.00 is billed on your first invoice to cover contract generation, keys provisioning, and greeting package setup.'
   }
 ];
 
@@ -583,7 +583,7 @@ export const INITIAL_SETTINGS: AppSettings = {
   enforceGdprAnonymization: true,
   enableTwoFactorAuthLock: false,
   pricingTiers: {
-    extraPersonSurcharge: 85.00,
+    extraPersonSurcharge: 100.00,
     oneTimeAdminFee: 90.00,
     housekeepingMonthly: 140.00,
     housekeepingBiWeekly: 120.00,

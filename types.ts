@@ -34,7 +34,7 @@ export interface Tenant {
   contractFileName?: string; // uploaded contract file display name
   contractUrl?: string; // uploaded contract file URL or data URL
   contractDownloadUrl?: string; // Cloudinary fl_attachment URL for download
-  hasExtraPerson: boolean; // extra person surcharge (€85/mo)
+  hasExtraPerson: boolean; // extra person surcharge (€100/mo)
   extraPersonName?: string;
   depositStatus: 'Paid' | 'Unpaid' | 'Refunded' | 'Pending';
   depositAmount: number; // 1.5 months rent for <6mo, 2 months for >6mo
@@ -43,11 +43,24 @@ export interface Tenant {
   activeAddOns: string[]; // list of add-on names
   idDocumentVerified?: boolean;
   idVerificationStatus?: 'pending' | 'verified' | 'reviewed' | 'rejected';
+  idRejectionReason?: string;
   piiReviewed?: boolean;
   piiReviewedAt?: string;
   piiWipedAt?: string;
   isPiiWiped?: boolean;
   contractVerified?: boolean;
+  contractVerificationStatus?: 'pending' | 'verified' | 'rejected';
+  contractRejectionReason?: string;
+  stayHistory?: Array<{
+    type: string;
+    fromEnd?: string;
+    toEnd?: string;
+    months?: number;
+    roomNumber?: string;
+    updatedBy?: string;
+    updatedAt?: string;
+    notes?: string;
+  }>;
   additionalDocs?: { name: string; uploadedAt: string; uploadedAtIso?: string; size?: string; url?: string; downloadUrl?: string; fileType?: string; wiped?: boolean; status?: string }[];
   propertyType?: PropertyType | string;
   propertyLocation?: string;
@@ -73,6 +86,7 @@ export interface TenantVerificationChecklist {
   rentReceived: VerificationCheckpoint;
   securityDeposit: VerificationCheckpoint;
   adminFee: VerificationCheckpoint;
+  handoverInspected?: VerificationCheckpoint;
   finalDeparture: VerificationCheckpoint;
 }
 
@@ -95,7 +109,7 @@ export interface AddOnRequest {
   tenantName: string;
   roomNumber: string;
   building: string;
-  category: 'Fitness & Wellness' | 'Equipment Kits' | 'Utilities' | 'Other' | 'Hotel Booking';
+  category: 'Fitness & Wellness' | 'Equipment Kits' | 'Utilities' | 'Bike & Mobility' | 'Other' | 'Hotel Booking';
   serviceName: string;
   priceDetails: string;
   priceValue: number;
@@ -118,17 +132,35 @@ export interface HousekeepingRequest {
   roomNumber: string;
   building: string;
   scheduleDate: string;
+  timeSlot?: string;
+  cleaningType?: string;
   requestedAt: string;
-  frequency: 'Monthly' | 'Bi-Weekly' | 'Single Use';
-  priceValue: number; // €140/mo, €120/mo, or €40/use
+  frequency: 'Monthly' | 'Bi-Monthly' | 'Bi-Weekly' | 'Single Use';
+  priceValue: number; // €140/mo, Bi-Monthly, or €40/use
   status: HousekeepingStatus;
   notes?: string;
   assignedToId?: string;
   assignedToName?: string;
+  parentRequestId?: string;
 }
 
 export type TicketStatus = 'Open' | 'In Progress' | 'Resolved';
 export type TicketPriority = 'Low' | 'Medium' | 'High';
+
+export type SupportTicketCategory =
+  | 'Plumbing'
+  | 'Electrical'
+  | 'Heating'
+  | 'Internet/Wi-Fi'
+  | 'Appliance'
+  | 'Key/Access'
+  | 'Payment/Billing'
+  | 'Cleaning'
+  | 'Pests'
+  | 'Noise'
+  | 'Lease/Extension'
+  | 'Check-out'
+  | 'Other';
 
 export interface SupportTicket {
   id: string;
@@ -136,7 +168,7 @@ export interface SupportTicket {
   tenantName: string;
   roomNumber: string;
   building: string;
-  category: 'Plumbing' | 'Electrical' | 'Internet/Wi-Fi' | 'Appliance' | 'Key/Access' | 'Other';
+  category: SupportTicketCategory;
   subject: string;
   description: string;
   priority: TicketPriority;
@@ -180,17 +212,18 @@ export interface Invoice {
   date: string;
   dueDate: string;
   rentAmount: number;
-  extraPersonSurcharge: number; // €85 if hasExtraPerson is true
+  extraPersonSurcharge: number; // €100 if hasExtraPerson is true
   addOnTotal: number;
   adminFee: number; // €90 if applicable (first month)
   depositAmount: number; // deposit amount if first month
   subtotal: number;
-  vatRate: number; // standard e.g. 10% for housing, or 21% for services
+  vatRate: number; // standard e.g. 10% for housing, or 20% for services
   vatAmount: number;
   totalAmount: number;
   status: 'Paid' | 'Pending' | 'Overdue' | 'Desk Payment Requested';
   paymentMethod?: string;
   paymentDate?: string;
+  paidBy?: string;
   invoiceFileName?: string; // uploaded invoice file
   invoiceFileUrl?: string; // URL to view invoice PDF
   downloadUrl?: string; // direct download URL
@@ -213,6 +246,7 @@ export interface ActivityLog {
 
 export interface PolicyFAQ {
   id: string;
+  audience?: 'resident' | 'staff';
   category: string;
   question: string;
   answer: string;
@@ -234,15 +268,17 @@ export interface AppSettings {
 
 export interface AddOnService {
   id: string;
-  category: 'fitness' | 'kits' | 'utilities' | 'other';
+  category: 'fitness' | 'kits' | 'utilities' | 'mobility' | 'other';
   name: string;
   price: string;
   priceVal: number;
+  type?: 'Subscription' | 'One-Time' | string;
   desc: string;
   options: string[];
   iconName: 'Dumbbell' | 'Sparkles' | 'CookingPot' | 'WashingMachine' | 'Compass' | 'ShoppingBag';
   badge?: string;
   recurring?: 'daily' | 'weekly' | 'monthly' | 'none';
+  isActive?: boolean;
 }
 
 export interface ContractExtensionRequest {
@@ -257,5 +293,8 @@ export interface ContractExtensionRequest {
   requestDate: string;
   status: 'Pending' | 'Approved' | 'Rejected';
   notes?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
 }
 

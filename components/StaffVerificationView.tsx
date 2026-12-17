@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { 
   ClipboardCheck, 
   CheckCircle2, 
@@ -24,17 +25,22 @@ import {
   CalendarPlus,
   Trash2
 } from 'lucide-react';
-import { Tenant, TenantVerificationChecklist, VerificationCheckpoint, ContractExtensionRequest } from '../types';
+import { Tenant, TenantVerificationChecklist, VerificationCheckpoint, ContractExtensionRequest, Invoice } from '../types';
 import { getTenantPiiInfo } from '../lib/pii';
+import { addLeaseMonths, calculateLeaseMonths, formatDisplayDate, getTodayIsoDate } from '../lib/dates';
+import { formatSuiteLabel } from '../lib/formatId';
 import CsvExportModal from './CsvExportModal';
 
 interface StaffVerificationViewProps {
   tenants: Tenant[];
+  invoices?: Invoice[];
   onUpdateTenant: (tenant: Tenant) => Promise<void> | void;
   onAddActivity?: (type: 'tenant' | 'billing' | 'ticket' | 'notification' | 'addon', action: string, details?: string) => void;
   searchTerm?: string;
   setSearchTerm?: (val: string) => void;
   extensionRequests?: ContractExtensionRequest[];
+  onApproveExtensionRequest?: (id: string, options?: { customEndDate?: string; durationMonths?: number; reviewNotes?: string; updateDepositIfApplicable?: boolean }) => Promise<any>;
+  onRejectExtensionRequest?: (id: string, reviewNotes?: string) => Promise<any>;
 }
 
 type CheckpointKey = keyof TenantVerificationChecklist;
@@ -43,33 +49,20 @@ const CHECKPOINTS: { key: CheckpointKey; label: string; description: string }[] 
   { key: 'rentReceived', label: 'Rent Received', description: 'Initial rent receipt verified against PMS / banking records.' },
   { key: 'securityDeposit', label: 'Security Deposit', description: 'Holding deposit confirmed received by operations.' },
   { key: 'adminFee', label: 'Admin Setup Fee', description: 'Mandatory tenant onboarding / administration fee verified.' },
+  { key: 'handoverInspected', label: 'Handover Inspected', description: 'Unit check-in photos & apartment inventory verified.' },
   { key: 'finalDeparture', label: 'Departure Clearance', description: 'Final key return, room inspection & account clearance.' },
 ];
 
-function addMonthsToDate(dateStr: string, months: number): string {
-  if (!dateStr || !dateStr.includes('-')) {
-    const now = new Date();
-    dateStr = now.toISOString().split('T')[0];
-  }
-  const parts = dateStr.split('-').map(Number);
-  const origDay = parts[2] || 1;
-  const d = new Date(parts[0], parts[1] - 1 + months, 1);
-  const maxDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-  const day = Math.min(origDay, maxDays);
-  d.setDate(day);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const finalDay = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${finalDay}`;
-}
-
 export default function StaffVerificationView({
   tenants,
+  invoices = [],
   onUpdateTenant,
   onAddActivity,
   searchTerm: parentSearchTerm,
   setSearchTerm: parentSetSearchTerm,
-  extensionRequests = []
+  extensionRequests = [],
+  onApproveExtensionRequest,
+  onRejectExtensionRequest,
 }: StaffVerificationViewProps) {
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'needs_action' | 'fully_cleared' | 'Checked-In' | 'Pending' | 'Checked-Out'>('all');
@@ -85,6 +78,7 @@ export default function StaffVerificationView({
   const [keysReturned, setKeysReturned] = useState<boolean>(true);
   const [roomInspected, setRoomInspected] = useState<boolean>(true);
   const [markDepartureApproved, setMarkDepartureApproved] = useState<boolean>(true);
+  const [acknowledgeOpenPayments, setAcknowledgeOpenPayments] = useState<boolean>(false);
   const [isProcessingCheckout, setIsProcessingCheckout] = useState<boolean>(false);
 
   // Lease Extension Modal state
@@ -122,11 +116,17 @@ export default function StaffVerificationView({
 
   // Ensure every tenant has a verification checklist object
   const getChecklist = (t: Tenant): TenantVerificationChecklist => {
-    return t.verificationChecklist || {
+    const base = t.verificationChecklist || {
       rentReceived: { status: 'Pending' },
       securityDeposit: { status: t.depositStatus === 'Paid' ? 'Approved' : 'Pending' },
       adminFee: { status: 'Pending' },
       finalDeparture: { status: t.status === 'Checked-Out' ? 'Approved' : 'Pending' },
+    };
+    return {
+      ...base,
+      handoverInspected: base.handoverInspected || {
+        status: ((t.checkInImages?.length || 0) > 0 && (t.inventoryItems?.length || 0) > 0) ? 'Approved' : 'Pending',
+      },
     };
   };
 
@@ -190,11 +190,12 @@ export default function StaffVerificationView({
   // Check-Out Modal handlers
   const openCheckoutModal = (t: Tenant) => {
     setCheckoutModalTenant(t);
-    setCheckoutDate(new Date().toISOString().split('T')[0]);
+    setCheckoutDate(getTodayIsoDate());
     setCheckoutNotes('');
     setKeysReturned(true);
     setRoomInspected(true);
     setMarkDepartureApproved(true);
+    setAcknowledgeOpenPayments(false);
   };
 
   const closeCheckoutModal = () => {
@@ -249,28 +250,39 @@ export default function StaffVerificationView({
         console.warn('API checkout route call warning:', e);
       }
 
-      const purgeDate30Str = checkoutApiResult?.retention?.purgeDate30 || 
+      const purgeDate30Str = checkoutApiResult?.retention?.purgeDate30 ||
         new Date(new Date(checkoutDate).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+      const mergedChecklist: TenantVerificationChecklist = {
+        ...(checkoutApiResult?.tenant?.verificationChecklist || {}),
+        ...updatedChecklist,
+      };
+      const existingHistory = Array.isArray(checkoutModalTenant.stayHistory) ? [...checkoutModalTenant.stayHistory] : [];
+      const nextHistory = [
+        ...existingHistory,
+        {
+          type: 'checkout',
+          fromEnd: checkoutModalTenant.contractEndDate || undefined,
+          toEnd: checkoutDate,
+          roomNumber: checkoutModalTenant.roomNumber || undefined,
+          updatedAt: new Date().toISOString(),
+          updatedBy: currentUser.name,
+          notes: checkoutNotes.trim() || 'Resident checked out via Verification matrix',
+        },
+      ];
 
       await onUpdateTenant({
         ...updatedTenant,
+        verificationChecklist: mergedChecklist,
+        stayHistory: nextHistory,
         checkedOutAt: checkoutDate,
         dataRetentionDays: 30,
         scheduledDataPurgeDate: purgeDate30Str,
-        ...(checkoutApiResult?.tenant ? {
-          retentionPreferenceToken: checkoutApiResult.tenant.retentionPreferenceToken,
-        } : {})
       });
 
-      const notesSnippet = checkoutNotes.trim() ? ` Notes: "${checkoutNotes.trim()}".` : '';
-      const emailNotice = checkoutApiResult?.emailSent 
+      const emailNotice = checkoutApiResult?.emailSent
         ? ' Post-checkout data retention email sent (30d default / 90d TTL).'
         : ' Post-checkout retention notice registered (30d default / 90d TTL).';
-      const auditDetails = `${currentUser.name} checked out ${checkoutModalTenant.name} (${checkoutModalTenant.roomNumber}) on ${checkoutDate}.${notesSnippet} Keys returned: ${keysReturned ? 'Yes' : 'No'}, Room inspected: ${roomInspected ? 'Yes' : 'No'}.${emailNotice}`;
-      
-      if (onAddActivity) {
-        onAddActivity('tenant', 'Resident Checked Out', auditDetails);
-      }
       showToast(`Resident ${checkoutModalTenant.name} checked out.${emailNotice}`);
       setCheckoutModalTenant(null);
     } catch (err: any) {
@@ -346,14 +358,19 @@ export default function StaffVerificationView({
     const pendingReq = extensionRequests?.find(r => r.tenantId === t.id && r.status === 'Pending');
     setExtensionModalTenant(t);
     if (pendingReq) {
+      const baseEnd = t.contractEndDate || pendingReq.currentEndDate || getTodayIsoDate();
+      const standardProposed = addLeaseMonths(baseEnd, pendingReq.requestedDurationMonths || 3);
+      const usesCustomDate = Boolean(pendingReq.newEndDate && pendingReq.newEndDate !== standardProposed);
       setExtensionDurationMonths(pendingReq.requestedDurationMonths || 3);
+      setIsCustomExtensionDate(usesCustomDate);
+      setCustomExtensionDate(usesCustomDate ? pendingReq.newEndDate : '');
       setExtensionNotes(pendingReq.notes ? `Resident Online Request: "${pendingReq.notes}"` : '');
     } else {
       setExtensionDurationMonths(3);
+      setIsCustomExtensionDate(false);
+      setCustomExtensionDate('');
       setExtensionNotes('');
     }
-    setIsCustomExtensionDate(false);
-    setCustomExtensionDate('');
     setUpdateDepositIfApplicable(true);
   };
 
@@ -369,7 +386,7 @@ export default function StaffVerificationView({
 
   const extCurrentEnd = useMemo(() => {
     if (!extensionModalTenant) return '';
-    return extensionModalTenant.contractEndDate || new Date().toISOString().split('T')[0];
+    return extensionModalTenant.contractEndDate || getTodayIsoDate();
   }, [extensionModalTenant]);
 
   const extProposedEndDate = useMemo(() => {
@@ -377,23 +394,27 @@ export default function StaffVerificationView({
     if (isCustomExtensionDate && customExtensionDate) {
       return customExtensionDate;
     }
-    return addMonthsToDate(extCurrentEnd, extensionDurationMonths);
+    return addLeaseMonths(extCurrentEnd, extensionDurationMonths);
   }, [extensionModalTenant, extCurrentEnd, extensionDurationMonths, isCustomExtensionDate, customExtensionDate]);
 
   const extCurrentMonths = useMemo(() => {
     if (!extensionModalTenant) return 6;
+    if (extensionModalTenant.contractStartDate && extensionModalTenant.contractEndDate) {
+      return calculateLeaseMonths(extensionModalTenant.contractStartDate, extensionModalTenant.contractEndDate);
+    }
     return extensionModalTenant.contractLengthMonths || 6;
   }, [extensionModalTenant]);
 
   const extNewTotalMonths = useMemo(() => {
     if (!extensionModalTenant) return 0;
     if (isCustomExtensionDate && customExtensionDate) {
-      const start = new Date(extensionModalTenant.contractStartDate || new Date().toISOString().split('T')[0]);
-      const end = new Date(customExtensionDate);
-      const diffMs = end.getTime() - start.getTime();
-      return Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24 * 30.4)));
+      const start = extensionModalTenant.contractStartDate || getTodayIsoDate();
+      return calculateLeaseMonths(start, customExtensionDate);
     }
-    return extCurrentMonths + extensionDurationMonths;
+    if (extensionModalTenant.contractStartDate && extProposedEndDate) {
+      return calculateLeaseMonths(extensionModalTenant.contractStartDate, extProposedEndDate);
+    }
+    return Number((extCurrentMonths + extensionDurationMonths).toFixed(1));
   }, [extensionModalTenant, extCurrentMonths, extensionDurationMonths, isCustomExtensionDate, customExtensionDate]);
 
   const extCurrentDeposit = useMemo(() => {
@@ -416,45 +437,82 @@ export default function StaffVerificationView({
 
     try {
       const finalEndDate = extProposedEndDate;
-      const finalMonths = extNewTotalMonths;
-      const finalDeposit = (extDepositNeedsUpgrade && updateDepositIfApplicable) ? extLongStayDeposit : extensionModalTenant.depositAmount;
-
-      const updatedTenant: Tenant = {
-        ...extensionModalTenant,
-        contractEndDate: finalEndDate,
-        contractLengthMonths: finalMonths,
-        depositAmount: finalDeposit,
-      };
-
-      await onUpdateTenant(updatedTenant);
-
-      // If there was an active pending extension request for this tenant, update it
-      const pendingReq = extensionRequests?.find(r => r.tenantId === extensionModalTenant.id && r.status === 'Pending');
-      if (pendingReq) {
-        try {
-          await fetch('/api/extensions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...pendingReq,
-              status: 'Approved',
-            }),
-          });
-        } catch (e) {
-          console.warn('Could not update extension request record:', e);
-        }
+      if (!finalEndDate || finalEndDate <= extCurrentEnd) {
+        showToast(`Proposed end date must be after current end date (${extCurrentEnd}).`);
+        return;
       }
 
-      if (onAddActivity) {
-        const notesStr = extensionNotes.trim() ? ` Notes: "${extensionNotes.trim()}".` : '';
-        const depositStr = (extDepositNeedsUpgrade && updateDepositIfApplicable)
-          ? ` Security deposit updated to €${extLongStayDeposit.toFixed(2)} (2.0x long-stay rule for ≥6mo).`
-          : '';
-        onAddActivity(
-          'tenant',
-          'Extended Resident Lease',
-          `${currentUser.name} extended lease for ${extensionModalTenant.name} (${extensionModalTenant.roomNumber}) by ${isCustomExtensionDate ? 'custom duration' : `${extensionDurationMonths} months`}. New lease end: ${finalEndDate} (Total duration: ${finalMonths} months).${depositStr}${notesStr}`
-        );
+      const pendingReq = extensionRequests?.find(r => r.tenantId === extensionModalTenant.id && r.status === 'Pending');
+
+      if (pendingReq) {
+        const approvalPayload = {
+          ...(isCustomExtensionDate ? { customEndDate: customExtensionDate } : { durationMonths: extensionDurationMonths }),
+          reviewNotes: extensionNotes.trim() || undefined,
+          updateDepositIfApplicable,
+        };
+        if (onApproveExtensionRequest) {
+          const result = await onApproveExtensionRequest(pendingReq.id, approvalPayload);
+          if (!result?.success) {
+            throw new Error(result?.error || 'Failed to approve extension request');
+          }
+        } else {
+          const res = await fetch(`/api/extensions/${pendingReq.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'Approved', ...approvalPayload }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || 'Failed to approve extension request');
+          }
+        }
+      } else {
+        const finalMonthsInt = Math.max(1, Math.round(extNewTotalMonths));
+        const finalDeposit = (extDepositNeedsUpgrade && updateDepositIfApplicable) ? extLongStayDeposit : extensionModalTenant.depositAmount;
+        const currentHistory = Array.isArray(extensionModalTenant.stayHistory) ? [...extensionModalTenant.stayHistory] : [];
+        if (currentHistory.length === 0 && extensionModalTenant.contractStartDate && extCurrentEnd) {
+          currentHistory.push({
+            type: 'initial',
+            fromEnd: extensionModalTenant.contractStartDate,
+            toEnd: extCurrentEnd,
+            months: extCurrentMonths,
+            roomNumber: extensionModalTenant.roomNumber || undefined,
+            updatedBy: 'System',
+            updatedAt: new Date().toISOString(),
+            notes: 'Initial lease term',
+          });
+        }
+        currentHistory.push({
+          type: 'extension',
+          fromEnd: extCurrentEnd,
+          toEnd: finalEndDate,
+          months: calculateLeaseMonths(extCurrentEnd, finalEndDate),
+          roomNumber: extensionModalTenant.roomNumber || undefined,
+          updatedAt: new Date().toISOString(),
+          updatedBy: currentUser.name,
+          notes: extensionNotes.trim() || 'Direct staff lease extension',
+        });
+
+        const updatedTenant: Tenant = {
+          ...extensionModalTenant,
+          contractEndDate: finalEndDate,
+          contractLengthMonths: finalMonthsInt,
+          depositAmount: finalDeposit,
+          stayHistory: currentHistory,
+        };
+        await onUpdateTenant(updatedTenant);
+
+        if (onAddActivity) {
+          const notesStr = extensionNotes.trim() ? ` Notes: "${extensionNotes.trim()}".` : '';
+          const depositStr = (extDepositNeedsUpgrade && updateDepositIfApplicable)
+            ? ` Security deposit updated to €${extLongStayDeposit.toFixed(2)} (2.0x long-stay rule for >=6mo).`
+            : '';
+          onAddActivity(
+            'tenant',
+            'Extended Resident Lease',
+            `${currentUser.name} extended lease for ${extensionModalTenant.name} (${formatSuiteLabel(extensionModalTenant.roomNumber)}) through ${finalEndDate} (Total: ${extNewTotalMonths} months).${depositStr}${notesStr}`
+          );
+        }
       }
 
       showToast(`Successfully extended lease for ${extensionModalTenant.name} until ${finalEndDate}.`);
@@ -468,14 +526,36 @@ export default function StaffVerificationView({
     }
   };
 
+  const handleDeclineExtension = async (pendingReq: ContractExtensionRequest) => {
+    if (!extensionModalTenant || !onRejectExtensionRequest) return;
+    setIsProcessingExtension(true);
+    try {
+      const res = await onRejectExtensionRequest(pendingReq.id, extensionNotes.trim() || undefined);
+      if (!res?.success) {
+        throw new Error(res?.error || 'Failed to decline extension request');
+      }
+      showToast(`Declined lease extension request for ${extensionModalTenant.name}.`);
+      setExtensionModalTenant(null);
+    } catch (err: any) {
+      showToast(`Error declining request: ${err.message || 'Network error'}`);
+    } finally {
+      setIsProcessingExtension(false);
+    }
+  };
+
   // Handle toggling verification status
   const handleToggleCheckpoint = async (tenant: Tenant, key: CheckpointKey) => {
+    const currentChecklist = getChecklist(tenant);
+    const current = currentChecklist[key] || { status: 'Pending' };
+    const willApprove = current.status !== 'Approved';
+
+    if (key === 'finalDeparture' && willApprove && tenant.status !== 'Checked-Out') {
+      showToast('Use the "Check Out" button to process Departure Clearance for a Checked-In resident.');
+      return;
+    }
+
     const actionKey = `${tenant.id}-${key}`;
     setUpdatingId(actionKey);
-
-    const currentChecklist = getChecklist(tenant);
-    const current = currentChecklist[key];
-    const willApprove = current.status !== 'Approved';
 
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
 
@@ -543,6 +623,13 @@ export default function StaffVerificationView({
           <div className="flex items-center space-x-2.5">
             <ClipboardCheck className="h-6 w-6 text-emerald-300" />
             <h2 className="text-xl font-bold font-serif tracking-tight !text-white">Staff Verification Checklist</h2>
+            <HelpTooltip
+              title="Staff Verification Matrix"
+              description="Approve 5 manual operational checkpoints per resident, extend leases or checkout dates directly, and process 30/90-day GDPR departures."
+              docId="staff-verification"
+              context="staff"
+              variant="onDark"
+            />
           </div>
           <p className="text-xs text-[#E5E0D8]/80 font-medium">
             Internal operational sign-off for resident clearances. Approvals record the reviewer identity and timestamp.
@@ -644,6 +731,12 @@ export default function StaffVerificationView({
             )}
             <span>{isPurgingTtl ? 'Purging TTL...' : 'Run TTL Purge'}</span>
           </button>
+          <HelpTooltip
+            title="GDPR Retention & TTL Purge"
+            description="Checked-out residents receive a 30 or 90-day retention TTL. Running TTL Purge immediately anonymizes expired profiles and wipes expired files."
+            docId="staff-verification"
+            context="staff"
+          />
           <button
             type="button"
             onClick={() => setShowExportModal(true)}
@@ -666,6 +759,7 @@ export default function StaffVerificationView({
                 <th className="py-3.5 px-4 font-bold text-center">Rent Received</th>
                 <th className="py-3.5 px-4 font-bold text-center">Security Deposit</th>
                 <th className="py-3.5 px-4 font-bold text-center">Admin Setup Fee</th>
+                <th className="py-3.5 px-4 font-bold text-center">Handover Inspected</th>
                 <th className="py-3.5 px-4 font-bold text-center">Departure Clearance</th>
                 <th className="py-3.5 px-4 font-bold text-right">Lease Actions & Status</th>
               </tr>
@@ -673,7 +767,7 @@ export default function StaffVerificationView({
             <tbody className="divide-y divide-brand-border/60">
               {filteredTenants.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-brand-stone">
+                  <td colSpan={7} className="py-12 text-center text-brand-stone">
                     <AlertCircle className="h-8 w-8 mx-auto mb-2 text-brand-stone/60" />
                     <p className="font-bold text-sm">No residents found matching current filters.</p>
                     <p className="text-xs mt-1">Try clearing your search term or selecting another filter category.</p>
@@ -750,10 +844,17 @@ export default function StaffVerificationView({
                           </div>
                           <div className="flex items-center space-x-2 text-[11px] text-brand-stone">
                             <Building2 className="h-3 w-3 shrink-0" />
-                            <span>Unit {t.roomNumber} &bull; {t.building}</span>
+                            <span>{formatSuiteLabel(t.roomNumber)} &bull; {t.building}</span>
                           </div>
-                          <div className="text-[10px] text-brand-stone/80 font-mono">
-                            {t.contractStartDate || 'N/A'} &rarr; {t.contractEndDate || 'N/A'} ({t.contractLengthMonths}m)
+                          <div className="flex items-center gap-1.5 text-[10px] text-brand-stone/80 font-mono">
+                            <span>
+                              {formatDisplayDate(t.contractStartDate)} &rarr; {formatDisplayDate(t.contractEndDate)} ({calculateLeaseMonths(t.contractStartDate, t.contractEndDate)}m)
+                            </span>
+                            {t.status === 'Checked-In' && t.contractEndDate && t.contractEndDate < getTodayIsoDate() && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-sans font-bold text-[9px]">
+                                Lease Ended
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -785,7 +886,16 @@ export default function StaffVerificationView({
                         />
                       </td>
 
-                      {/* 4. Final Departure Clearance Checkpoint */}
+                      {/* 4. Handover Inspected Checkpoint */}
+                      <td className="py-4 px-4 align-top text-center">
+                        <CheckpointButton
+                          checkpoint={cl.handoverInspected || { status: 'Pending' }}
+                          isLoading={updatingId === `${t.id}-handoverInspected`}
+                          onToggle={() => handleToggleCheckpoint(t, 'handoverInspected')}
+                        />
+                      </td>
+
+                      {/* 5. Final Departure Clearance Checkpoint */}
                       <td className="py-4 px-4 align-top text-center">
                         <CheckpointButton
                           checkpoint={cl.finalDeparture}
@@ -920,7 +1030,7 @@ export default function StaffVerificationView({
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="font-bold text-sm text-brand-dark block">{checkoutModalTenant.name}</span>
-                    <span className="text-[11px] text-brand-stone">Unit {checkoutModalTenant.roomNumber} &bull; {checkoutModalTenant.building}</span>
+                    <span className="text-[11px] text-brand-stone">{formatSuiteLabel(checkoutModalTenant.roomNumber)} &bull; {checkoutModalTenant.building}</span>
                   </div>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                     checkoutModalTenant.status === 'Checked-In'
@@ -1017,6 +1127,47 @@ export default function StaffVerificationView({
                 />
               </div>
 
+              {/* Open Payment / Balance Warning */}
+              {(() => {
+                const cl = getChecklist(checkoutModalTenant);
+                const pendingCheckpoints: string[] = [];
+                if (cl.rentReceived.status !== 'Approved') pendingCheckpoints.push('Rent Received');
+                if (cl.securityDeposit.status !== 'Approved') pendingCheckpoints.push('Security Deposit');
+                if (cl.adminFee.status !== 'Approved') pendingCheckpoints.push('Admin Setup Fee');
+                const openInvoices = invoices.filter(i => i.tenantId === checkoutModalTenant.id && i.status !== 'Paid');
+
+                if (pendingCheckpoints.length === 0 && openInvoices.length === 0) return null;
+
+                return (
+                  <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 space-y-2 text-[11px] text-rose-900">
+                    <div className="flex items-center space-x-1.5 font-bold text-rose-950">
+                      <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                      <span>Open Payment / Verification Warning</span>
+                    </div>
+                    {openInvoices.length > 0 && (
+                      <p className="text-rose-800">
+                        This resident has <strong>{openInvoices.length} unpaid invoice(s)</strong> (totalling €
+                        {openInvoices.reduce((s, i) => s + Number(i.totalAmount || 0), 0).toFixed(2)}).
+                      </p>
+                    )}
+                    {pendingCheckpoints.length > 0 && (
+                      <p className="text-rose-800">
+                        Pending verification checkpoints: <strong>{pendingCheckpoints.join(', ')}</strong>.
+                      </p>
+                    )}
+                    <label className="flex items-start space-x-2 pt-1 border-t border-rose-200/80 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={acknowledgeOpenPayments}
+                        onChange={(e) => setAcknowledgeOpenPayments(e.target.checked)}
+                        className="mt-0.5 rounded text-rose-600 focus:ring-rose-500"
+                      />
+                      <span>Confirm check-out anyway and handle remaining settlement separately</span>
+                    </label>
+                  </div>
+                );
+              })()}
+
               {/* Automated Data Retention & TTL Notice */}
               <div className="bg-amber-50/90 border border-amber-200/90 rounded-xl p-3.5 space-y-1.5 text-[11px] text-amber-950">
                 <div className="flex items-center space-x-1.5 font-bold text-amber-900">
@@ -1048,7 +1199,18 @@ export default function StaffVerificationView({
               <button
                 type="button"
                 onClick={handleConfirmCheckout}
-                disabled={isProcessingCheckout}
+                disabled={
+                  isProcessingCheckout ||
+                  ((() => {
+                    const cl = getChecklist(checkoutModalTenant);
+                    const hasPending =
+                      cl.rentReceived.status !== 'Approved' ||
+                      cl.securityDeposit.status !== 'Approved' ||
+                      cl.adminFee.status !== 'Approved' ||
+                      invoices.some(i => i.tenantId === checkoutModalTenant.id && i.status !== 'Paid');
+                    return hasPending && !acknowledgeOpenPayments;
+                  })())
+                }
                 className="px-4 py-2 bg-[#3C3C2A] hover:bg-[#2A2A1D] text-white rounded-xl font-bold text-xs shadow-xs transition-all flex items-center space-x-2 cursor-pointer disabled:opacity-50"
               >
                 {isProcessingCheckout ? (
@@ -1100,7 +1262,7 @@ export default function StaffVerificationView({
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="font-bold text-sm text-brand-dark block">{extensionModalTenant.name}</span>
-                    <span className="text-[11px] text-brand-stone">Unit {extensionModalTenant.roomNumber} &bull; {extensionModalTenant.building}</span>
+                    <span className="text-[11px] text-brand-stone">{formatSuiteLabel(extensionModalTenant.roomNumber)} &bull; {extensionModalTenant.building}</span>
                   </div>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                     extensionModalTenant.status === 'Checked-In'
@@ -1114,7 +1276,7 @@ export default function StaffVerificationView({
                   <div>
                     <span className="text-brand-stone block">Current Lease Period:</span>
                     <span className="font-mono font-semibold text-brand-dark">
-                      {extensionModalTenant.contractStartDate || 'N/A'} &rarr; {extCurrentEnd}
+                      {formatDisplayDate(extensionModalTenant.contractStartDate)} &rarr; {formatDisplayDate(extCurrentEnd)}
                     </span>
                     <span className="text-[10px] text-brand-stone block">({extCurrentMonths} months)</span>
                   </div>
@@ -1208,7 +1370,7 @@ export default function StaffVerificationView({
                   <div>
                     <span className="text-emerald-750 text-[10px] block font-medium">New Proposed End Date:</span>
                     <span className="font-mono font-bold text-emerald-950 text-sm">
-                      {extProposedEndDate || 'Invalid date'}
+                      {extProposedEndDate ? formatDisplayDate(extProposedEndDate) : 'Invalid date'}
                     </span>
                   </div>
                   <div>
@@ -1217,7 +1379,7 @@ export default function StaffVerificationView({
                       {extNewTotalMonths} Months
                     </span>
                     <span className="text-[10px] text-emerald-700 block">
-                      (+{isCustomExtensionDate ? `${extNewTotalMonths - extCurrentMonths}m` : `${extensionDurationMonths}m`})
+                      (+{isCustomExtensionDate ? `${Math.max(0.1, Number((extNewTotalMonths - extCurrentMonths).toFixed(1)))}m` : `${extensionDurationMonths}m`})
                     </span>
                   </div>
                 </div>
@@ -1258,7 +1420,7 @@ export default function StaffVerificationView({
             </div>
 
             {/* Modal Footer */}
-            <div className="bg-brand-surface/70 px-6 py-4 border-t border-brand-border flex items-center justify-between">
+            <div className="bg-brand-surface/70 px-6 py-4 border-t border-brand-border flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={closeExtensionModal}
@@ -1267,12 +1429,27 @@ export default function StaffVerificationView({
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmExtension}
-                disabled={isProcessingExtension || (isCustomExtensionDate && !customExtensionDate)}
-                className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold text-xs shadow-xs transition-all flex items-center space-x-2 cursor-pointer disabled:opacity-50"
-              >
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const pendingReq = extensionRequests?.find(r => r.tenantId === extensionModalTenant.id && r.status === 'Pending');
+                  if (!pendingReq || !onRejectExtensionRequest) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleDeclineExtension(pendingReq)}
+                      disabled={isProcessingExtension}
+                      className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Decline Request
+                    </button>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={handleConfirmExtension}
+                  disabled={isProcessingExtension || (isCustomExtensionDate && !customExtensionDate)}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold text-xs shadow-xs transition-all flex items-center space-x-2 cursor-pointer disabled:opacity-50"
+                >
                 {isProcessingExtension ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin text-white" />
@@ -1284,7 +1461,8 @@ export default function StaffVerificationView({
                     <span>Confirm & Extend Lease</span>
                   </>
                 )}
-              </button>
+                </button>
+              </div>
             </div>
           </div>
         </div>

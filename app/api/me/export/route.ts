@@ -7,6 +7,7 @@ import {
   contractExtensionRequests,
   housekeepingRequests,
   inspections,
+  inventoryPhotos,
   invoices,
   maintenanceTickets,
   notifications,
@@ -40,6 +41,7 @@ export async function GET() {
       tenantTickets,
       tenantExtensions,
       tenantInspections,
+      tenantInventoryPhotos,
       allNotifications,
     ] = await Promise.all([
       db.select().from(invoices).where(eq(invoices.tenantId, tenant.id)).orderBy(desc(invoices.createdAt)),
@@ -78,17 +80,29 @@ export async function GET() {
         .from(inspections)
         .where(eq(inspections.tenantId, tenant.id))
         .orderBy(desc(inspections.createdAt)),
+      db
+        .select({
+          id: inventoryPhotos.id,
+          inspectionId: inventoryPhotos.inspectionId,
+          photoUrl: inventoryPhotos.photoUrl,
+        })
+        .from(inventoryPhotos)
+        .innerJoin(inspections, eq(inventoryPhotos.inspectionId, inspections.id))
+        .where(eq(inspections.tenantId, tenant.id))
+        .catch(() => []),
       db.select().from(notifications).orderBy(desc(notifications.sentAt)),
     ]);
 
     // Filter notifications relevant to this resident without exposing other residents' IDs
     const residentNotifications = allNotifications
       .filter((n) => {
-        if (n.targetAudience === 'All Tenants') return true;
-        if (n.targetAudience === 'Specific Building' && n.targetValue === tenant.propertyLocation) return true;
+        if (n.targetAudience === 'All Tenants' || n.targetAudience === 'Bulk Tenants') return true;
+        if (n.targetAudience === 'Specific Building' && n.targetValue === (tenant.propertyLocation || 'Seven Rocks')) return true;
         if (
           n.targetAudience === 'Specific Tenant' &&
-          (n.targetValue === tenant.id || n.targetValue === tenant.fullName)
+          (n.targetValue === tenant.id ||
+            n.targetValue === tenant.fullName ||
+            (n.targetValue && tenant.email && n.targetValue.toLowerCase() === tenant.email.toLowerCase()))
         ) {
           return true;
         }
@@ -129,12 +143,14 @@ export async function GET() {
         },
       },
       profile: sanitizedProfile,
+      stayHistory: Array.isArray(tenant.stayHistory) ? tenant.stayHistory : [],
       invoices: tenantInvoices,
       addOnRequests: tenantAddOns,
       housekeepingRequests: tenantHousekeeping,
       maintenanceTickets: tenantTickets,
       contractExtensionRequests: tenantExtensions,
       inspections: tenantInspections,
+      inventoryPhotos: tenantInventoryPhotos,
       notifications: residentNotifications,
     };
 

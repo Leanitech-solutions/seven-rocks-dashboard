@@ -5,7 +5,7 @@ export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash"), // Optional for pending invites
-  role: text("role").default("tenant").notNull(), // 'super_admin' | 'admin' | 'tenant'
+  role: text("role").default("tenant").notNull(), // 'super_admin' | 'admin' | 'operations' | 'finance' | 'staff' | 'tenant'
   fullName: text("full_name").notNull(),
   status: text("status").default("active"), // 'active' | 'pending'
   onboardingToken: text("onboarding_token"),
@@ -36,13 +36,16 @@ export const tenants = pgTable("tenants", {
   hasExtraPerson: boolean("has_extra_person").default(false),
   status: text("status").default("pending"), // pending, active, checked_out
   idVerificationStatus: text("id_verification_status").default("pending"), // pending, verified, reviewed, rejected
+  idRejectionReason: text("id_rejection_reason"),
   idDocumentUrl: text("id_document_url"),
   idUploadedAt: timestamp("id_uploaded_at"),
   piiReviewedAt: timestamp("pii_reviewed_at"),
   piiWipedAt: timestamp("pii_wiped_at"),
   contractUrl: text("contract_url"),
   contractVerified: boolean("contract_verified").default(false),
+  contractRejectionReason: text("contract_rejection_reason"),
   verificationChecklist: json("verification_checklist").$type<any>(),
+  stayHistory: json("stay_history").$type<any[]>().default([]),
   activeAddOns: json("active_add_ons").$type<string[]>().default([]),
   additionalDocs: json("additional_docs").$type<{ name: string; uploadedAt: string; size?: string }[]>().default([]),
   checkInImages: json("check_in_images").$type<string[]>().default([]),
@@ -66,6 +69,7 @@ export const tenants = pgTable("tenants", {
 export const maintenanceTickets = pgTable("maintenance_tickets", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  category: text("category").default("Other"),
   subject: text("subject").notNull(),
   description: text("description").notNull(),
   priority: text("priority").default("Medium"), // Low, Medium, High
@@ -81,13 +85,15 @@ export const housekeepingRequests = pgTable("housekeeping_requests", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   date: date("date").notNull(),
-  timeSlot: text("time_slot"), // made nullable since UI doesn't have it currently
-  status: text("status").default("Pending"), // Pending, Approved, Completed, Cancelled
-  frequency: text("frequency").default("Single Use"), // Single Use, Bi-Weekly, Monthly
+  timeSlot: text("time_slot"),
+  cleaningType: text("cleaning_type"),
+  status: text("status").default("Pending"), // Pending, Scheduled, Approved, In Progress, Completed, Cancelled
+  frequency: text("frequency").default("Single Use"), // Single Use, Bi-Monthly, Monthly (legacy Bi-Weekly)
   priceValue: numeric("price_value").default("40"),
   specialInstructions: text("special_instructions"),
   assignedToId: uuid("assigned_to_id").references(() => users.id, { onDelete: "set null" }),
   assignedToName: text("assigned_to_name"),
+  parentRequestId: uuid("parent_request_id"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -124,6 +130,7 @@ export const addOnServices = pgTable("add_on_services", {
   badge: text("badge"),                // Optional badge text e.g. "Popular"
   options: json("options").$type<string[]>().default([]), // price tier options
   recurring: text("recurring"),        // daily, weekly, monthly, or none
+  isActive: boolean("is_active").default(true),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -131,7 +138,7 @@ export const addOnServices = pgTable("add_on_services", {
 export const addOnRequests = pgTable("add_on_requests", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
-  serviceId: uuid("service_id").references(() => addOnServices.id),
+  serviceId: uuid("service_id").references(() => addOnServices.id, { onDelete: "set null" }),
   status: text("status").default("Pending"), // Pending, Approved, Rejected, Completed
   paymentStatus: text("payment_status").default("Unpaid"), // Unpaid, Paid
   recurring: text("recurring"),
@@ -141,6 +148,7 @@ export const addOnRequests = pgTable("add_on_requests", {
 
 export const invoices = pgTable("invoices", {
   id: uuid("id").primaryKey().defaultRandom(),
+  invoiceNumber: text("invoice_number"),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   amount: numeric("amount").notNull(),
   status: text("status").default("Pending"), // Pending, Paid, Overdue
@@ -206,6 +214,7 @@ export const activityLogs = pgTable("activity_logs", {
 
 export const policies = pgTable("policies", {
   id: uuid("id").primaryKey().defaultRandom(),
+  audience: text("audience").default("resident"), // 'resident' | 'staff'
   category: text("category").notNull(),
   question: text("question").notNull(),
   answer: text("answer").notNull(),
@@ -235,6 +244,9 @@ export const contractExtensionRequests = pgTable("contract_extension_requests", 
   newEndDate: date("new_end_date").notNull(),
   status: text("status").default("Pending"), // Pending, Approved, Rejected
   notes: text("notes"),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at"),
+  reviewNotes: text("review_notes"),
   requestDate: timestamp("request_date").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

@@ -90,6 +90,11 @@ function formatResidentTenant(t: any) {
     checkInImages,
     checkOutImages,
     inventoryItems,
+    stayHistory: Array.isArray(t.stayHistory)
+      ? t.stayHistory
+      : Array.isArray((t as any).stay_history)
+      ? (t as any).stay_history
+      : [],
   };
 }
 

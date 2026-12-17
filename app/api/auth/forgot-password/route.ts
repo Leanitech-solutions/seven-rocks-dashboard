@@ -82,9 +82,8 @@ export async function POST(req: Request) {
 
     if (!emailResult.success) {
       console.error(`❌ [FORGOT-PASSWORD] Failed to deliver password reset email to ${cleanEmail}:`, emailResult.error);
-      return NextResponse.json({
-        error: `Could not send password reset email: ${emailResult.error}`,
-      }, { status: 500 });
+      // Preserve generic anti-enumeration response and avoid leaking internal SMTP errors
+      return NextResponse.json(successResponse);
     }
 
     // Optional: Log activity

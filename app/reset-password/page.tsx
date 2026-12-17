@@ -348,10 +348,10 @@ function ResetPasswordContent() {
               <div className="text-center pt-2">
                 <button
                   type="button"
-                  onClick={() => router.push('/')}
+                  onClick={() => router.push(userType === 'admin' ? '/staff-login' : '/')}
                   className="text-xs text-brand-secondary hover:text-brand-dark font-medium transition-colors"
                 >
-                  Cancel & Return to Login
+                  Cancel &amp; Return to Login
                 </button>
               </div>
             </form>

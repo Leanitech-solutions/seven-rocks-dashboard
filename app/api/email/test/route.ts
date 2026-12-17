@@ -8,15 +8,24 @@ export async function GET() {
     if (auth.error) return auth.error;
 
     const status = await verifyEmailTransport();
+    if (!status.verified) {
+      console.error('Email transport verification failed:', status.error);
+    }
     return NextResponse.json({
       success: true,
-      emailStatus: status,
+      emailStatus: {
+        verified: status.verified,
+        type: status.type,
+        user: status.user,
+        error: status.verified ? undefined : 'SMTP authentication or connection verification failed.',
+      },
     });
   } catch (error: any) {
+    console.error('Email status check failed:', error);
     return NextResponse.json(
       {
         success: false,
-        error: error.message || 'Failed to check email status',
+        error: 'Failed to check email transport status.',
       },
       { status: 500 }
     );
@@ -55,16 +64,22 @@ export async function POST(req: Request) {
       text: `Seven Rocks Mailer Test\n\nThis is a test email dispatched from the Seven Rocks platform via Nodemailer.\nDispatched at: ${new Date().toISOString()}`,
     });
 
+    if (!result.success) {
+      console.error('Test email dispatch failed:', result.error);
+    }
+
     return NextResponse.json({
       success: result.success,
       recipient: to,
-      result,
+      messageId: result.messageId,
+      error: result.success ? undefined : 'Failed to deliver test email. Verify SMTP credentials.',
     });
   } catch (error: any) {
+    console.error('Failed to send test email:', error);
     return NextResponse.json(
       {
         success: false,
-        error: error.message || 'Failed to send test email',
+        error: 'Failed to send test email.',
       },
       { status: 500 }
     );

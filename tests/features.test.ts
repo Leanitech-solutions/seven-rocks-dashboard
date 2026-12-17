@@ -10,9 +10,9 @@ describe('Feature Flags Configuration', () => {
     expect(FEATURES).toHaveProperty('automaticFinancialCalculations');
   });
 
-  it('should have financial modules disabled by default per client docx requirements', () => {
+  it('should have financial modules disabled by default per client docx requirements (except enabled adminBilling)', () => {
     expect(FEATURES.residentBilling).toBe(false);
-    expect(FEATURES.adminBilling).toBe(false);
+    expect(FEATURES.adminBilling).toBe(true);
     expect(FEATURES.financialMetrics).toBe(false);
     expect(FEATURES.pmsOccupancyControls).toBe(false);
     expect(FEATURES.automaticFinancialCalculations).toBe(false);

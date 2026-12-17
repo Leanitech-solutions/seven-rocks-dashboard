@@ -3,7 +3,6 @@ import { db } from '../../../server/db';
 import { notifications, tenants } from '../../../server/schema';
 import { desc } from 'drizzle-orm';
 import { sendEmail } from '../../../lib/email';
-
 import { STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
 
 export async function GET() {
@@ -23,33 +22,50 @@ export async function POST(req: Request) {
     if (auth.error) return auth.error;
     const data = await req.json();
 
+    const title = typeof data?.title === 'string' ? data.title.trim() : '';
+    const message = typeof data?.message === 'string' ? data.message.trim() : '';
+    const targetAudience = typeof data?.targetAudience === 'string' ? data.targetAudience : 'All Tenants';
+    const targetValue = typeof data?.targetValue === 'string' ? data.targetValue.trim() : null;
+
+    if (!title || !message) {
+      return NextResponse.json({ error: 'Notification title and message are required.' }, { status: 400 });
+    }
+
     // 1. Fetch tenants to resolve email recipients
     const allTenants = await db.select().from(tenants);
 
     let recipientTenants: typeof allTenants = [];
-    if (data.targetAudience === 'All Tenants') {
+    if (targetAudience === 'All Tenants') {
       recipientTenants = allTenants.filter(t => t.email && t.email.includes('@'));
-    } else if (data.targetAudience === 'Specific Building') {
-      recipientTenants = allTenants.filter(t => 
-        (t.propertyLocation === data.targetValue) &&
-        t.email && t.email.includes('@')
+    } else if (targetAudience === 'Specific Building') {
+      recipientTenants = allTenants.filter(
+        t => (!targetValue || t.propertyLocation === targetValue) && t.email && t.email.includes('@')
       );
-    } else if (data.targetAudience === 'Specific Tenant') {
-      recipientTenants = allTenants.filter(t => 
-        (t.fullName === data.targetValue || t.id === data.targetValue) &&
-        t.email && t.email.includes('@')
+    } else if (targetAudience === 'Specific Tenant' && targetValue) {
+      const targetLower = targetValue.toLowerCase();
+      recipientTenants = allTenants.filter(
+        t =>
+          (t.id === targetValue ||
+            t.fullName.toLowerCase() === targetLower ||
+            t.email.toLowerCase() === targetLower) &&
+          t.email &&
+          t.email.includes('@')
       );
-    } else if (data.targetAudience === 'Bulk Tenants' && data.targetValue) {
-      const ids = String(data.targetValue).split(',').map(s => s.trim());
+    } else if (targetAudience === 'Bulk Tenants' && targetValue) {
+      const ids = String(targetValue).split(',').map(s => s.trim());
       recipientTenants = allTenants.filter(t => ids.includes(t.id) && t.email && t.email.includes('@'));
     }
 
-    // 2. Dispatch via Google Workspace email transport
-    const toEmails = recipientTenants.map(t => t.email);
+    // 2. Dispatch individually per recipient (protects recipient email privacy — no shared To: header)
+    const uniqueEmails = Array.from(new Set(recipientTenants.map(t => t.email.trim().toLowerCase())));
     let dispatchSuccess = true;
-    let dispatchError: string | undefined;
+    let dispatchError: string | null = null;
+    let sentCount = 0;
 
-    if (toEmails.length > 0) {
+    if (uniqueEmails.length > 0) {
+      const safeHtmlTitle = title.replace(/[<>&"]/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch] || ch));
+      const safeHtmlMessage = message.replace(/[<>&"]/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch] || ch));
+
       const emailHtml = `
         <!DOCTYPE html>
         <html>
@@ -69,49 +85,68 @@ export async function POST(req: Request) {
             <div class="card">
               <div class="header">
                 <div class="brand">Seven Rocks GmbH</div>
-                <h2>${data.title}</h2>
+                <h2>${safeHtmlTitle}</h2>
               </div>
-              <div class="content">${data.message}</div>
+              <div class="content">${safeHtmlMessage}</div>
               <div class="footer">
-                Official resident alert dispatched via Google Workspace.<br>
-                Seven Rocks Property Operations &bull; info@sevenrocksvienna.com
+                Official resident alert dispatched via Seven Rocks Operations.<br>
+                Seven Rocks GmbH &bull; info@sevenrocksvienna.com
               </div>
             </div>
           </body>
         </html>
       `;
 
-      try {
-        const sendResult = await sendEmail({
-          to: toEmails,
-          subject: `[Seven Rocks Alert] ${data.title}`,
-          html: emailHtml,
-          text: `${data.title}\n\n${data.message}\n\n— Seven Rocks Property Operations`
-        });
-        dispatchSuccess = sendResult.success;
-        if (!sendResult.success) {
-          dispatchError = sendResult.error;
-          console.warn('Google Workspace email dispatch warning:', sendResult.error);
+      const sendResults = await Promise.allSettled(
+        uniqueEmails.map((recipientEmail) =>
+          sendEmail({
+            to: recipientEmail,
+            subject: `[Seven Rocks Alert] ${title}`,
+            html: emailHtml,
+            text: `${title}\n\n${message}\n\n— Seven Rocks Property Operations`,
+          })
+        )
+      );
+
+      for (const r of sendResults) {
+        if (r.status === 'fulfilled' && r.value?.success) {
+          sentCount++;
+        } else {
+          dispatchSuccess = false;
         }
-      } catch (err: any) {
-        dispatchSuccess = false;
-        dispatchError = err.message;
-        console.warn('Failed to send email:', err.message);
+      }
+
+      if (!dispatchSuccess) {
+        dispatchError =
+          sentCount > 0
+            ? `Delivered to ${sentCount} of ${uniqueEmails.length} email addresses. Remaining deliveries failed.`
+            : 'Email SMTP delivery failed — notification saved in log only.';
       }
     }
 
-    // 3. Save notification record with delivery metadata
-    data.deliveredCount = toEmails.length;
-    data.sentAt = new Date();
+    // 3. Save notification record with safe allowlisted metadata (let Postgres generate UUID id)
+    const inserted = await db
+      .insert(notifications)
+      .values({
+        title,
+        message,
+        targetAudience,
+        targetValue,
+        deliveredCount: uniqueEmails.length,
+        readCount: 0,
+        sentAt: new Date(),
+      })
+      .returning();
 
-    const res = await db.insert(notifications).values(data).returning();
     return NextResponse.json({
-      ...res[0],
-      dispatchedCount: toEmails.length,
+      notification: inserted[0],
+      ...inserted[0],
+      dispatchedCount: sentCount,
       emailDispatchSuccess: dispatchSuccess,
-      emailDispatchError: dispatchError
+      emailDispatchError: dispatchError,
     });
   } catch (err: any) {
+    console.error('Error dispatching notification:', err);
     return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
   }
 }

@@ -141,6 +141,7 @@ export async function POST(req: Request) {
         email: updatedUser.email,
         name: updatedUser.fullName,
         role: updatedUser.role as any,
+        department: Array.isArray(updatedUser.department) ? (updatedUser.department as string[]) : [],
       };
 
       const res = NextResponse.json({

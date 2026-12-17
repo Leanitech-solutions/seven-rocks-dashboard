@@ -17,13 +17,13 @@ describe('Regression & Integrity Tests for Recent Revised Changes', () => {
   describe('Feature Flags & Route Access Checks', () => {
     it('should have all feature flags defined without runtime errors', () => {
       expect(FEATURES.residentBilling).toBe(false);
-      expect(FEATURES.adminBilling).toBe(false);
+      expect(FEATURES.adminBilling).toBe(true);
       expect(FEATURES.financialMetrics).toBe(false);
       expect(FEATURES.pmsOccupancyControls).toBe(false);
       expect(FEATURES.automaticFinancialCalculations).toBe(false);
     });
 
-    it('should guard admin billing route navigation when adminBilling is false', () => {
+    it('should guard admin billing route navigation when adminBilling is false and allow when true', () => {
       const checkBillingAccess = (featureFlag: boolean): { allow: boolean; redirectTo?: string } => {
         if (!featureFlag) {
           return { allow: false, redirectTo: '/dashboard' };
@@ -32,13 +32,13 @@ describe('Regression & Integrity Tests for Recent Revised Changes', () => {
       };
 
       const result = checkBillingAccess(FEATURES.adminBilling);
-      expect(result.allow).toBe(false);
-      expect(result.redirectTo).toBe('/dashboard');
+      expect(result.allow).toBe(true);
+      expect(result.redirectTo).toBeUndefined();
 
-      // Verify that if toggled back to true, access is immediately permitted
-      const reEnabledResult = checkBillingAccess(true);
-      expect(reEnabledResult.allow).toBe(true);
-      expect(reEnabledResult.redirectTo).toBeUndefined();
+      // Verify that if toggled back to false, access is guarded to /dashboard
+      const disabledResult = checkBillingAccess(false);
+      expect(disabledResult.allow).toBe(false);
+      expect(disabledResult.redirectTo).toBe('/dashboard');
     });
 
     it('should preserve manual deposit values without auto-multiplying when automaticFinancialCalculations is false', () => {

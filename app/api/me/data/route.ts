@@ -11,6 +11,7 @@ import {
   invoices,
   notifications,
   contractExtensionRequests,
+  appSettings,
 } from '../../../../server/schema';
 import { eq, or, desc } from 'drizzle-orm';
 import { logDsgAccess } from '../../../../lib/dsgAudit';
@@ -41,18 +42,19 @@ export async function GET() {
     const tenantId = tenant.id;
 
     // Fetch all tenant-specific data in parallel
-    const [reqRows, hkRows, ticketRows, invoiceRows, notifRows, extRows, catalogRows] = await Promise.all([
+    const [reqRows, hkRows, ticketRows, invoiceRows, notifRows, extRows, catalogRows, settingsRows] = await Promise.all([
       db.select({
         id: addOnRequests.id,
         tenantId: addOnRequests.tenantId,
         serviceId: addOnRequests.serviceId,
         serviceName: addOnServices.name,
         priceValue: addOnServices.price,
-        priceDetails: addOnServices.description,
+        priceLabel: addOnServices.priceLabel,
         category: addOnServices.category,
         status: addOnRequests.status,
         paymentStatus: addOnRequests.paymentStatus,
         requestDate: addOnRequests.createdAt,
+        recurring: addOnRequests.recurring,
       })
         .from(addOnRequests)
         .leftJoin(addOnServices, eq(addOnRequests.serviceId, addOnServices.id))
@@ -64,8 +66,30 @@ export async function GET() {
       db.select().from(invoices).where(eq(invoices.tenantId, tenantId)).orderBy(desc(invoices.createdAt)),
       db.select().from(notifications).orderBy(desc(notifications.sentAt)),
       db.select().from(contractExtensionRequests).where(eq(contractExtensionRequests.tenantId, tenantId)).orderBy(desc(contractExtensionRequests.requestDate)),
-      db.select().from(addOnServices).orderBy(desc(addOnServices.createdAt)),
+      db.select().from(addOnServices).where(eq(addOnServices.isActive, true)).orderBy(desc(addOnServices.createdAt)),
+      db.select().from(appSettings).limit(1).catch(() => []),
     ]);
+
+    const residentNotifications = notifRows.filter((n) => {
+      if (n.targetAudience === 'All Tenants' || n.targetAudience === 'Bulk Tenants') {
+        if (n.targetAudience === 'Bulk Tenants' && n.targetValue) {
+          const ids = String(n.targetValue).split(',').map((s) => s.trim());
+          return ids.includes(tenantId);
+        }
+        return true;
+      }
+      if (n.targetAudience === 'Specific Building') {
+        return !n.targetValue || n.targetValue === (tenant.propertyLocation || 'Seven Rocks');
+      }
+      if (n.targetAudience === 'Specific Tenant') {
+        return (
+          n.targetValue === tenantId ||
+          n.targetValue === tenant.fullName ||
+          (n.targetValue && tenant.email && n.targetValue.toLowerCase() === tenant.email.toLowerCase())
+        );
+      }
+      return false;
+    });
 
     await logDsgAccess({
       actorEmail: session.email,
@@ -76,34 +100,44 @@ export async function GET() {
     });
 
     return NextResponse.json({
-      addOnRequests: reqRows.map(r => ({
-        id: r.id,
-        tenantId: r.tenantId,
-        serviceId: r.serviceId,
-        tenantName: tenant.fullName,
-        roomNumber: tenant.roomNumber || '',
-        building: tenant.propertyLocation || '',
-        serviceName: r.serviceName || 'Unknown',
-        priceDetails: r.priceDetails || '',
-        priceValue: Number(r.priceValue) || 0,
-        category: 'Other',
-        requestDate: r.requestDate ? new Date(r.requestDate).toISOString().split('T')[0] : '',
-        status: r.status || 'Pending',
-        paymentStatus: r.paymentStatus || 'Unpaid',
-      })),
-      housekeepings: hkRows.map(h => ({
-        id: h.id,
-        tenantId: h.tenantId,
-        tenantName: tenant.fullName,
-        roomNumber: tenant.roomNumber || '',
-        building: tenant.propertyLocation || '',
-        scheduleDate: h.date,
-        requestedAt: h.createdAt ? new Date(h.createdAt).toISOString().split('T')[0] : '',
-        frequency: h.frequency || 'Single Use',
-        priceValue: Number(h.priceValue) || 40,
-        status: h.status,
-        notes: h.specialInstructions,
-      })),
+      addOnRequests: reqRows.map(r => {
+        const numPrice = Number(r.priceValue) || 0;
+        return {
+          id: r.id,
+          tenantId: r.tenantId,
+          serviceId: r.serviceId,
+          tenantName: tenant.fullName,
+          roomNumber: tenant.roomNumber || '',
+          building: tenant.propertyLocation || '',
+          serviceName: r.serviceName || 'Unknown',
+          priceDetails: r.priceLabel || (numPrice > 0 ? `€${numPrice}` : 'Price TBC'),
+          priceValue: numPrice,
+          category: (r.category as any) || 'Other',
+          requestDate: r.requestDate ? new Date(r.requestDate).toISOString().split('T')[0] : '',
+          status: r.status || 'Pending',
+          paymentStatus: r.paymentStatus || 'Unpaid',
+          recurring: r.recurring || undefined,
+        };
+      }),
+      housekeepings: hkRows.map(h => {
+        const freq = h.frequency === 'Bi-Weekly' ? 'Bi-Monthly' : (h.frequency || 'Single Use');
+        return {
+          id: h.id,
+          tenantId: h.tenantId,
+          tenantName: tenant.fullName,
+          roomNumber: tenant.roomNumber || '',
+          building: tenant.propertyLocation || '',
+          scheduleDate: h.date,
+          requestedAt: h.createdAt ? new Date(h.createdAt).toISOString().split('T')[0] : '',
+          frequency: freq,
+          timeSlot: h.timeSlot || undefined,
+          cleaningType: h.cleaningType || undefined,
+          parentRequestId: h.parentRequestId || undefined,
+          priceValue: Number(h.priceValue) || 40,
+          status: h.status,
+          notes: h.specialInstructions,
+        };
+      }),
       tickets: ticketRows.map(t => ({
         id: t.id,
         tenantId: t.tenantId,
@@ -115,7 +149,7 @@ export async function GET() {
         status: t.status,
         priority: t.priority,
         createdAt: t.createdAt ? new Date(t.createdAt).toISOString().split('T')[0] : '',
-        category: 'Maintenance',
+        category: t.category || 'Other',
       })),
       invoices: (() => {
         const mapped = invoiceRows.map(i => {
@@ -246,7 +280,7 @@ export async function GET() {
 
         return mapped;
       })(),
-      notifications: notifRows.map(n => ({
+      notifications: residentNotifications.map(n => ({
         id: n.id,
         title: n.title,
         message: n.message,
@@ -269,18 +303,40 @@ export async function GET() {
         requestDate: e.requestDate ? new Date(e.requestDate).toISOString().split('T')[0] : '',
         status: e.status || 'Pending',
         notes: e.notes,
+        reviewedBy: e.reviewedBy || undefined,
+        reviewedAt: e.reviewedAt ? new Date(e.reviewedAt).toISOString().split('T')[0] : undefined,
+        reviewNotes: e.reviewNotes || undefined,
       })),
       catalogItems: catalogRows.map(c => ({
         id: c.id,
         name: c.name,
         desc: c.description || '',
-        price: c.priceLabel || `€${c.price}`,
+        price: c.priceLabel || (Number(c.price) > 0 ? `€${c.price}` : 'Price TBC'),
         priceVal: Number(c.price) || 0,
+        type: c.type || 'One-Time',
         category: c.category || 'other',
         iconName: c.iconName || 'Sparkles',
         badge: c.badge || undefined,
         options: Array.isArray(c.options) ? c.options : [],
+        recurring: c.recurring || undefined,
+        isActive: c.isActive !== undefined ? Boolean(c.isActive) : true,
       })),
+      settings: settingsRows[0]
+        ? {
+            lockSingleUseTermsTo6Months: settingsRows[0].lockSingleUseTermsTo6Months ?? true,
+            requiresNotice24To48Hours: settingsRows[0].requiresNotice24To48Hours ?? true,
+            enforceGdprAnonymization: true,
+            enableTwoFactorAuthLock: false,
+            pricingTiers: {
+              extraPersonSurcharge: 100,
+              oneTimeAdminFee: 90,
+              housekeepingMonthly: 140,
+              housekeepingBiWeekly: 120,
+              housekeepingSingle: 40,
+              ...((settingsRows[0].pricingTiers as any) || {}),
+            },
+          }
+        : undefined,
     });
   } catch (error: any) {
     console.error('Error fetching tenant data:', error);

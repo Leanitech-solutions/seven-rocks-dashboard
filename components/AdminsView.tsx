@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { 
   Shield, Plus, Trash2, Mail, CheckCircle2, AlertCircle, HelpCircle, Save, Edit3, X, Briefcase, 
   ClipboardList, ClipboardCheck, Clock, Calendar, CheckSquare, UserCheck, AlertTriangle, ChevronRight, Filter
@@ -40,8 +41,6 @@ interface AdminsViewProps {
 }
 
 export default function AdminsView({ 
-  policies = [], 
-  onUpdatePolicies, 
   onAddActivity,
   staffTasks = [],
   onAddStaffTask,
@@ -52,9 +51,10 @@ export default function AdminsView({
   const [loading, setLoading] = useState(true);
   const [currentUserRole, setCurrentUserRole] = useState<string>('');
   const [currentUserId, setCurrentUserId] = useState<string>('');
+  const [directoryTab, setDirectoryTab] = useState<'all' | 'staff' | 'admins'>('all');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
-  const [inviteRole, setInviteRole] = useState<'admin' | 'operations' | 'finance'>('operations');
+  const [inviteRole, setInviteRole] = useState<'admin' | 'operations' | 'finance' | 'staff'>('operations');
   const [inviteDepartment, setInviteDepartment] = useState<string[]>(['operations']);
   const [inviting, setInviting] = useState(false);
   const { showToast, ToastElement } = useToast();
@@ -250,91 +250,6 @@ export default function AdminsView({
     }
   };
 
-  // CMS state
-  const [showAddFaqModal, setShowAddFaqModal] = useState(false);
-  const [newQuestion, setNewQuestion] = useState('');
-  const [newAnswer, setNewAnswer] = useState('');
-  const [newCategory, setNewCategory] = useState('Security Deposit');
-
-  const [editingFaqId, setEditingFaqId] = useState<string | null>(null);
-  const [editQuestion, setEditQuestion] = useState('');
-  const [editAnswer, setEditAnswer] = useState('');
-
-  // Add new FAQ
-  const handleAddFaq = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newQuestion.trim() || !newAnswer.trim()) {
-      showToast('Please fill in both question and answer.', 'error');
-      return;
-    }
-
-    const newFaq: PolicyFAQ = {
-      id: `FAQ-${Math.floor(100 + Math.random() * 900)}`,
-      category: newCategory,
-      question: newQuestion,
-      answer: newAnswer
-    };
-
-    if (onUpdatePolicies) {
-      onUpdatePolicies([...policies, newFaq]);
-    }
-    if (onAddActivity) {
-      onAddActivity(
-        'notification',
-        'Added Policy FAQ Item',
-        `CMS: Added new FAQ entry under "${newCategory}".`
-      );
-    }
-
-    setNewQuestion('');
-    setNewAnswer('');
-    setShowAddFaqModal(false);
-  };
-
-  // Remove FAQ
-  const handleDeleteFaq = async (id: string) => {
-    const isConfirmed = await confirmDialog("Delete FAQ", "Are you sure you want to remove this Policy/FAQ entry?");
-    if (isConfirmed) {
-      if (onUpdatePolicies) {
-        onUpdatePolicies(policies.filter(p => p.id !== id));
-      }
-      if (onAddActivity) {
-        onAddActivity(
-          'notification',
-          'Removed Policy FAQ Item',
-          `CMS: Removed FAQ item ${id}.`
-        );
-      }
-    }
-  };
-
-  // Open Edit FAQ mode
-  const handleStartEdit = (p: PolicyFAQ) => {
-    setEditingFaqId(p.id);
-    setEditQuestion(p.question);
-    setEditAnswer(p.answer);
-  };
-
-  // Save edited FAQ
-  const handleSaveEditFaq = (id: string) => {
-    if (onUpdatePolicies) {
-      onUpdatePolicies(policies.map(p => {
-        if (p.id === id) {
-          return { ...p, question: editQuestion, answer: editAnswer };
-        }
-        return p;
-      }));
-    }
-    if (onAddActivity) {
-      onAddActivity(
-        'notification',
-        'Modified Policy FAQ Item',
-        `CMS: Updated policy "${editQuestion.substring(0, 30)}...".`
-      );
-    }
-    setEditingFaqId(null);
-  };
-
   const fetchAdmins = async () => {
     try {
       const res = await fetch('/api/admins');
@@ -382,9 +297,14 @@ export default function AdminsView({
       });
       const data = await res.json();
       if (res.ok) {
-        showToast('Invitation sent successfully!', 'success');
+        if (data.emailSent === false) {
+          showToast(data.message || 'Team account created, but invitation email failed to send. Verify SMTP settings.', 'warning');
+        } else {
+          showToast('Invitation sent successfully!', 'success');
+        }
         setInviteEmail('');
         setInviteName('');
+        setInviteRole('operations');
         setInviteDepartment(['operations']);
         fetchAdmins();
       } else {
@@ -448,7 +368,15 @@ export default function AdminsView({
       <DialogElement />
       <div className="flex justify-between items-start">
         <div>
-          <h2 className="text-2xl font-bold font-serif text-brand-dark">Staff & Admins</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-2xl font-bold font-serif text-brand-dark">Staff & Admins</h2>
+            <HelpTooltip
+              title="Staff Roles, Departments & Tasks"
+              description="Manage team members across Super Admin, Operations, Finance, Custom Admin, and Staff tiers. Super Admins can invite staff and assign tasks."
+              docId="staff-admins"
+              context="staff"
+            />
+          </div>
           <p className="text-sm text-brand-secondary mt-1">Manage sub-admins, departments, and assign operational tasks.</p>
         </div>
         {currentUserRole === 'super_admin' && (
@@ -469,6 +397,28 @@ export default function AdminsView({
             <TableSkeleton rows={4} cols={5} />
           ) : (
             <div className="bg-white rounded-2xl border border-brand-border overflow-hidden shadow-xs">
+              <div className="px-6 py-3.5 border-b border-brand-border bg-brand-surface/40 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  {([
+                    { id: 'all', label: `All Team (${admins.length})` },
+                    { id: 'staff', label: `Staff (${admins.filter(a => a.role === 'staff' || a.role === 'operations').length})` },
+                    { id: 'admins', label: `Admins & Finance (${admins.filter(a => a.role === 'super_admin' || a.role === 'admin' || a.role === 'finance').length})` },
+                  ] as const).map(tab => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setDirectoryTab(tab.id)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        directoryTab === tab.id
+                          ? 'bg-brand-primary text-white'
+                          : 'bg-white border border-brand-border text-brand-secondary hover:text-brand-dark'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm min-w-[700px]">
                 <thead className="bg-brand-surface text-brand-secondary text-xs uppercase tracking-wider">
@@ -481,7 +431,13 @@ export default function AdminsView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-brand-border">
-                  {admins.map(admin => (
+                  {admins
+                    .filter(admin => {
+                      if (directoryTab === 'staff') return admin.role === 'staff' || admin.role === 'operations';
+                      if (directoryTab === 'admins') return admin.role === 'super_admin' || admin.role === 'admin' || admin.role === 'finance';
+                      return true;
+                    })
+                    .map(admin => (
                     <tr key={admin.id} className="hover:bg-brand-bg/50 transition-colors">
                       <td className="px-6 py-4">
                         <div className="flex items-center">
@@ -508,25 +464,40 @@ export default function AdminsView({
                         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
                           admin.role === 'super_admin' 
                             ? 'bg-amber-100 text-amber-800 border-amber-200' 
-                            : admin.role === 'operations' || (admin.department && admin.department.includes('operations'))
+                            : admin.role === 'operations'
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : admin.role === 'finance' || (admin.department && admin.department.includes('finance'))
+                            : admin.role === 'finance'
                             ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                            : admin.role === 'staff'
+                            ? 'bg-sky-50 text-sky-800 border-sky-200'
                             : 'bg-brand-surface text-brand-primary border-brand-border'
                         }`}>
                           {admin.role === 'super_admin' 
                             ? 'Super Admin' 
-                            : admin.role === 'operations' || (admin.department && admin.department.includes('operations'))
+                            : admin.role === 'operations'
                             ? 'Operations Admin'
-                            : admin.role === 'finance' || (admin.department && admin.department.includes('finance'))
+                            : admin.role === 'finance'
                             ? 'Finance Admin'
-                            : 'Staff Admin'}
+                            : admin.role === 'staff'
+                            ? 'Staff Member'
+                            : 'Department Admin'}
                         </span>
                       </td>
                       <td className="px-6 py-4">
                         {admin.role === 'super_admin' ? (
                           <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">All Access</span>
-                        ) : admin.role === 'operations' || (admin.department && admin.department.includes('operations')) ? (
+                        ) : admin.role === 'staff' ? (
+                          <div className="flex flex-wrap gap-1">
+                            <span className="text-[10px] font-bold text-sky-800 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-full">
+                              Field Staff (Tasks, Housekeeping, Add-ons)
+                            </span>
+                            {admin.department?.map(dept => (
+                              <span key={dept} className="text-[10px] font-bold px-2 py-0.5 rounded-full capitalize border bg-brand-surface text-brand-primary border-brand-border">
+                                {dept}
+                              </span>
+                            ))}
+                          </div>
+                        ) : admin.role === 'operations' ? (
                           <div className="flex flex-wrap gap-1">
                             <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
                               Operations (All except financing)
@@ -592,7 +563,7 @@ export default function AdminsView({
                                 <Briefcase className="h-4 w-4" />
                               </button>
                             )}
-                            {admin.id !== currentUserId && (
+                            {admin.id !== currentUserId && admin.role !== 'super_admin' && (
                               <button
                                 onClick={() => handleDelete(admin.id)}
                                 className="text-rose-500 hover:text-rose-700 p-1 rounded transition-colors"
@@ -658,19 +629,24 @@ export default function AdminsView({
                   <select
                     value={inviteRole}
                     onChange={(e) => {
-                      const r = e.target.value as 'admin' | 'operations' | 'finance';
+                      const r = e.target.value as 'admin' | 'operations' | 'finance' | 'staff';
                       setInviteRole(r);
                       if (r === 'operations') {
-                        setInviteDepartment(prev => Array.from(new Set([...prev, 'operations'])));
+                        setInviteDepartment(['operations']);
                       } else if (r === 'finance') {
-                        setInviteDepartment(prev => Array.from(new Set([...prev, 'finance'])));
+                        setInviteDepartment(['finance']);
+                      } else if (r === 'staff') {
+                        setInviteDepartment(['housekeeping', 'maintenance']);
+                      } else {
+                        setInviteDepartment([]);
                       }
                     }}
                     className="w-full px-3 py-2 border border-brand-border rounded-xl text-xs font-semibold focus:outline-none focus:border-brand-primary transition-colors bg-white cursor-pointer"
                   >
-                    <option value="operations">Operations (All except financing)</option>
-                    <option value="finance">Finance (Billing & Invoices)</option>
-                    <option value="admin">Staff Admin (Custom departments)</option>
+                    <option value="operations">Operations Admin (All except financing)</option>
+                    <option value="finance">Finance Admin (Billing & Invoices)</option>
+                    <option value="admin">Department Admin (Custom departments)</option>
+                    <option value="staff">Staff Member (Housekeeping, Maintenance, Add-ons)</option>
                   </select>
                 </div>
 
@@ -892,108 +868,6 @@ export default function AdminsView({
         )}
       </div>
 
-      {currentUserRole === 'super_admin' && (
-        <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs space-y-6 mt-8 animate-fade-in">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-brand-border pb-4">
-            <div>
-              <h4 className="font-bold text-brand-dark text-sm font-serif">Seven Rocks Resident FAQ & Policies CMS</h4>
-              <p className="text-[10px] text-brand-stone font-medium">Publish, edit, and refresh handbook guidelines rendered directly in user portals</p>
-            </div>
-            <button
-              onClick={() => setShowAddFaqModal(true)}
-              className="px-3.5 py-1.5 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold flex items-center space-x-1 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Create Policy FAQ</span>
-            </button>
-          </div>
-          <div className="space-y-4">
-            {policies.map((p) => {
-              const isEditing = editingFaqId === p.id;
-              return (
-                <div 
-                  key={p.id} 
-                  className="p-4 bg-brand-surface/40 rounded-2xl border border-brand-border flex flex-col md:flex-row justify-between gap-4 hover:bg-brand-surface transition-colors animate-fade-in"
-                >
-                  <div className="flex-1 space-y-2 text-xs">
-                    <div className="flex items-center space-x-2">
-                      <span className="text-[9px] font-extrabold bg-brand-bg text-brand-secondary border border-brand-border px-2 py-0.5 rounded uppercase">
-                        {p.category}
-                      </span>
-                      <span className="text-[9px] text-brand-stone font-mono font-bold">{formatId(p.id)}</span>
-                    </div>
-
-                    {isEditing ? (
-                      <div className="space-y-2">
-                        <input
-                          type="text"
-                          value={editQuestion}
-                          onChange={(e) => setEditQuestion(e.target.value)}
-                          className="w-full bg-white border border-brand-border rounded p-2 text-xs font-bold text-brand-dark focus:ring-1 focus:ring-brand-primary focus:outline-none"
-                        />
-                        <textarea
-                          rows={3}
-                          value={editAnswer}
-                          onChange={(e) => setEditAnswer(e.target.value)}
-                          className="w-full bg-white border border-brand-border rounded p-2 text-xs text-brand-secondary leading-relaxed font-medium focus:ring-1 focus:ring-brand-primary focus:outline-none"
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <h5 className="font-bold text-brand-dark text-[13px] flex items-center gap-1">
-                          <HelpCircle className="h-4 w-4 text-brand-primary shrink-0" />
-                          {p.question}
-                        </h5>
-                        <p className="text-brand-secondary leading-relaxed mt-1.5 pl-5 font-medium">
-                          {p.answer}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="shrink-0 flex items-center md:flex-col justify-end gap-2 text-xs">
-                    {isEditing ? (
-                      <>
-                        <button
-                          onClick={() => handleSaveEditFaq(p.id)}
-                          className="px-3 py-1.5 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-lg flex items-center space-x-1 cursor-pointer"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          <span>Save</span>
-                        </button>
-                        <button
-                          onClick={() => setEditingFaqId(null)}
-                          className="p-1.5 bg-white border border-brand-border hover:bg-brand-surface text-brand-secondary rounded-lg cursor-pointer"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => handleStartEdit(p)}
-                          className="px-3 py-1.5 bg-white hover:bg-brand-surface border border-brand-border text-brand-secondary font-bold rounded-lg flex items-center space-x-1 transition-colors cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          onClick={() => handleDeleteFaq(p.id)}
-                          className="p-1.5 bg-white hover:bg-rose-50/50 border border-brand-border text-rose-700 rounded-lg transition-colors cursor-pointer"
-                          title="Delete entry"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Edit Department Modal */}
       {editingDeptAdmin && (
         <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center p-4 z-50 backdrop-blur-xs animate-fade-in">
@@ -1009,23 +883,26 @@ export default function AdminsView({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">Staff Role</label>
+              <label className="block text-[10px] font-bold text-brand-stone uppercase tracking-wider">Role / Access Level</label>
               <select
                 value={editingRoleValue}
                 onChange={(e) => {
                   const r = e.target.value;
                   setEditingRoleValue(r);
                   if (r === 'operations') {
-                    setEditingDeptValues(prev => Array.from(new Set([...prev, 'operations'])));
+                    setEditingDeptValues(['operations']);
                   } else if (r === 'finance') {
-                    setEditingDeptValues(prev => Array.from(new Set([...prev, 'finance'])));
+                    setEditingDeptValues(['finance']);
+                  } else if (r === 'staff') {
+                    setEditingDeptValues(['housekeeping', 'maintenance']);
                   }
                 }}
                 className="w-full px-3 py-2 border border-brand-border rounded-xl text-xs font-semibold focus:outline-none focus:border-brand-primary transition-colors bg-white cursor-pointer"
               >
-                <option value="operations">Operations (All except financing)</option>
-                <option value="finance">Finance (Billing & Invoices)</option>
-                <option value="admin">Staff Admin (Custom departments)</option>
+                <option value="operations">Operations Admin (All except financing)</option>
+                <option value="finance">Finance Admin (Billing & Invoices)</option>
+                <option value="admin">Department Admin (Custom departments)</option>
+                <option value="staff">Staff Member (Housekeeping, Maintenance, Add-ons)</option>
               </select>
             </div>
 
@@ -1072,78 +949,6 @@ export default function AdminsView({
         </div>
       )}
 
-      {/* Raise New FAQ Modal Dialog */}
-      {showAddFaqModal && (
-        <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center p-4 z-50 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white rounded-2xl border border-brand-border max-w-md w-full p-6 space-y-6 shadow-2xl animate-scale-up">
-            <div className="flex justify-between items-start">
-              <div>
-                <h3 className="font-bold text-brand-dark text-base font-serif">Create Policy Entry</h3>
-                <p className="text-xs text-brand-stone">Add handbook / FAQ guideline for user portals</p>
-              </div>
-              <button 
-                onClick={() => setShowAddFaqModal(false)}
-                className="text-brand-stone hover:text-brand-dark cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddFaq} className="space-y-4 text-xs">
-              <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">FAQ Group Category</label>
-                <select
-                  value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value)}
-                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
-                >
-                  <option value="Surcharges & Fees">Surcharges & Fees</option>
-                  <option value="Security Deposit">Security Deposit</option>
-                  <option value="Housekeeping">Housekeeping</option>
-                  <option value="Community Guidelines">Community Guidelines</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">Question / Policy Header</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., Guest Overnight policy guidelines"
-                  value={newQuestion}
-                  onChange={(e) => setNewQuestion(e.target.value)}
-                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary placeholder-brand-stone/50"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="block font-bold text-brand-stone">Policy Answer Detail</label>
-                <textarea
-                  required
-                  rows={4}
-                  placeholder="Draft clear, unambiguous responses or regulations explaining tenant guidelines."
-                  value={newAnswer}
-                  onChange={(e) => setNewAnswer(e.target.value)}
-                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary leading-relaxed placeholder-brand-stone/50"
-                />
-              </div>
-              <div className="flex space-x-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddFaqModal(false)}
-                  className="flex-1 py-2.5 bg-brand-surface hover:bg-brand-bg border border-brand-border text-brand-secondary rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Dismiss
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Publish FAQ
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
       {/* Assign Task to Staff Modal */}
       {showAssignTaskModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-brand-dark/40 backdrop-blur-xs animate-fade-in">

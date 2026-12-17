@@ -186,7 +186,7 @@ export async function GET(req: Request) {
       const imageRes = await fetch(imagePrivateUrl);
       if (!imageRes.ok) {
         return NextResponse.json(
-          { error: `Document not found in Cloudinary (${publicId})` },
+          { error: 'Requested document was not found.' },
           { status: 404 }
         );
       }

@@ -44,7 +44,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     if (!targetInvoice) {
-      return NextResponse.json({ error: `Invoice "${rawId}" not found in database records` }, { status: 404 });
+      return NextResponse.json({ error: 'Invoice record not found' }, { status: 404 });
     }
 
     // 2. Resolve invoice display number
@@ -96,8 +96,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
 
     if (!emailResult.success) {
+      console.error(`Invoice dispatch failed for ${displayInvoiceNumber}:`, emailResult.error);
       return NextResponse.json({
-        error: `Failed to dispatch invoice email: ${emailResult.error || 'SMTP delivery failure'}`,
+        error: 'Failed to dispatch invoice email. Verify SMTP settings and try again.',
       }, { status: 500 });
     }
 

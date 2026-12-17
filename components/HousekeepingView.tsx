@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, FormEvent } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
-import { formatId } from '../lib/formatId';
+import { formatId, formatSuiteLabel } from '../lib/formatId';
+import { formatDisplayDate, getTodayIsoDate } from '../lib/dates';
 import { 
   Brush, 
   Wrench, 
@@ -40,16 +42,17 @@ import {
   Tooltip, 
   Legend 
 } from 'recharts';
-import { HousekeepingRequest, SupportTicket, Tenant, TicketStatus } from '../types';
+import { AppSettings, HousekeepingRequest, SupportTicket, Tenant, TicketStatus } from '../types';
 import CsvExportModal, { ExportDatasetType } from './CsvExportModal';
 
 interface HousekeepingViewProps {
   housekeepings: HousekeepingRequest[];
   tickets: SupportTicket[];
   tenants: Tenant[];
-  onAddHousekeeping: (req: HousekeepingRequest) => void;
-  onUpdateHousekeeping: (id: string, status: HousekeepingRequest['status']) => void;
-  onAddTicket: (req: SupportTicket) => void;
+  settings?: AppSettings;
+  onAddHousekeeping: (req: HousekeepingRequest) => Promise<any> | void;
+  onUpdateHousekeeping: (id: string, updates: Partial<HousekeepingRequest> | HousekeepingRequest['status']) => Promise<any> | void;
+  onAddTicket: (req: SupportTicket) => Promise<any> | void;
   onUpdateTicketStatus: (id: string, status: TicketStatus, assignedToId?: string, assignedToName?: string) => void;
   onAssignTicket?: (ticketId: string, assignedToId: string, assignedToName: string) => Promise<void>;
   onAddActivity: (type: 'tenant' | 'billing' | 'addon' | 'ticket' | 'notification', action: string, details: string) => void;
@@ -59,6 +62,7 @@ export default function HousekeepingView({
   housekeepings, 
   tickets, 
   tenants, 
+  settings,
   onAddHousekeeping,
   onUpdateHousekeeping,
   onAddTicket,
@@ -110,9 +114,18 @@ export default function HousekeepingView({
   const [selectedCalendarTask, setSelectedCalendarTask] = useState<{ type: 'hk' | 'ticket'; data: any } | null>(null);
   const [showScheduleForm, setShowScheduleForm] = useState(false);
   const [newTenantId, setNewTenantId] = useState('');
-  const [newFrequency, setNewFrequency] = useState<'Monthly' | 'Bi-Weekly' | 'Single Use'>('Single Use');
+  const [newFrequency, setNewFrequency] = useState<'Monthly' | 'Bi-Monthly' | 'Single Use'>('Single Use');
+  const [newTimeSlot, setNewTimeSlot] = useState<'Morning' | 'Midday' | 'Afternoon'>('Morning');
+  const [newCleaningType, setNewCleaningType] = useState<string>('Standard Clean');
+  const [repeatVisitCount, setRepeatVisitCount] = useState<number>(3);
   const [newDate, setNewDate] = useState('');
   const [newNotes, setNewNotes] = useState('');
+  const [editingHkp, setEditingHkp] = useState<HousekeepingRequest | null>(null);
+  const [editHkpDate, setEditHkpDate] = useState('');
+  const [editHkpFreq, setEditHkpFreq] = useState<'Monthly' | 'Bi-Monthly' | 'Single Use'>('Single Use');
+  const [editHkpSlot, setEditHkpSlot] = useState<'Morning' | 'Midday' | 'Afternoon'>('Morning');
+  const [editHkpType, setEditHkpType] = useState('Standard Clean');
+  const [editHkpNotes, setEditHkpNotes] = useState('');
 
   // Action dropdown state for housekeeping list
   const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
@@ -126,13 +139,7 @@ export default function HousekeepingView({
   }, [openActionMenuId]);
 
   // Dynamic current date in local YYYY-MM-DD
-  const TODAY_STR = useMemo(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }, []);
+  const TODAY_STR = useMemo(() => getTodayIsoDate(), []);
 
   const [showAddTicketForm, setShowAddTicketForm] = useState(false);
   const [newTicketSubject, setNewTicketSubject] = useState('');
@@ -424,28 +431,43 @@ export default function HousekeepingView({
   };
 
   // Pricing helper
-  const getCleaningPrice = (freq: 'Monthly' | 'Bi-Weekly' | 'Single Use') => {
-    if (freq === 'Monthly') return 140.00;
-    if (freq === 'Bi-Weekly') return 120.00;
-    return 40.00;
+  const getCleaningPrice = (freq: 'Monthly' | 'Bi-Monthly' | 'Bi-Weekly' | 'Single Use') => {
+    if (freq === 'Monthly') return settings?.pricingTiers?.housekeepingMonthly ?? 140;
+    if (freq === 'Bi-Monthly' || freq === 'Bi-Weekly') return settings?.pricingTiers?.housekeepingBiWeekly ?? 120;
+    return settings?.pricingTiers?.housekeepingSingle ?? 40;
   };
 
   // Submit new cleaning schedule
-  const handleScheduleCleaning = (e: FormEvent) => {
+  const handleScheduleCleaning = async (e: FormEvent) => {
     e.preventDefault();
     if (!newDate) {
       showToast('Please select a clean date.', 'error');
       return;
     }
+    if (newDate < TODAY_STR) {
+      showToast('Housekeeping cannot be scheduled on a past date.', 'error');
+      return;
+    }
 
     const tenant = tenants.find(t => t.id === newTenantId);
     if (!tenant) return;
+    if (tenant.status === 'Checked-Out') {
+      showToast('Cannot schedule housekeeping for a Checked-Out resident.', 'error');
+      return;
+    }
 
-    // Check notice condition in real-time
+    // Warn if tenant already has a scheduled visit within 8 days
+    const chosenMs = Date.parse(`${newDate}T00:00:00Z`);
+    const nearbyExisting = housekeepings.find(h => {
+      if (h.tenantId !== tenant.id || h.status === 'Cancelled' || !h.scheduleDate) return false;
+      const diffDays = Math.abs((Date.parse(`${h.scheduleDate}T00:00:00Z`) - chosenMs) / (1000 * 60 * 60 * 24));
+      return diffDays < 8;
+    });
+
     const hours = getHoursNotice(TODAY_STR, newDate);
     const price = getCleaningPrice(newFrequency);
 
-    const newRequest: HousekeepingRequest = {
+    const newRequest: HousekeepingRequest & { generateRecurringCount?: number } = {
       id: `HKP-${Math.floor(300 + Math.random() * 900)}`,
       tenantId: tenant.id,
       tenantName: tenant.name,
@@ -454,29 +476,76 @@ export default function HousekeepingView({
       scheduleDate: newDate,
       requestedAt: TODAY_STR,
       frequency: newFrequency,
+      timeSlot: newTimeSlot,
+      cleaningType: newCleaningType,
       priceValue: price,
       status: 'Scheduled',
-      notes: newNotes
+      notes: newNotes,
+      ...(newFrequency !== 'Single Use' && repeatVisitCount > 1 ? { generateRecurringCount: repeatVisitCount } : {}),
     };
 
-    onAddHousekeeping(newRequest);
+    const result: any = await onAddHousekeeping(newRequest);
+    if (result && result.success === false) {
+      showToast(result.error || 'Failed to save housekeeping schedule.', 'error');
+      return;
+    }
+
+    const createdCount = Array.isArray(result?.items) ? result.items.length : 1;
     onAddActivity(
       'addon',
       'Scheduled Housekeeping Service',
-      `Booked ${newFrequency} clean (€${price}) for ${tenant.name} on ${newDate}. Notice provided: ${hours} hours.`
+      `Booked ${createdCount}x ${newFrequency} ${newCleaningType} (${newTimeSlot}, €${price}) for ${tenant.name} starting ${newDate}.`
     );
 
-    // Reset
     setShowScheduleForm(false);
     setNewFrequency('Single Use');
+    setNewTimeSlot('Morning');
+    setNewCleaningType('Standard Clean');
+    setRepeatVisitCount(3);
     setNewDate('');
     setNewNotes('');
-    showToast('Cleaning session dispatched to workflow.', 'success');
+    showToast(
+      createdCount > 1
+        ? `Scheduled ${createdCount} recurring cleaning visits for ${tenant.name}.`
+        : 'Cleaning session scheduled.',
+      'success'
+    );
 
-    // Highlight violation alert to user if necessary
-    if (hours < 24) {
-      showToast('Policy Note: This request was booked with less than 24 hours advance notice. Housekeeping dispatch has been flagged for override validation.', 'warning');
+    if (nearbyExisting) {
+      showToast(`Notice: ${tenant.name} already has a booking on ${nearbyExisting.scheduleDate} (within 8 days).`, 'warning');
+    } else if (hours < 24) {
+      showToast('Policy Note: Less than 24 hours advance notice provided. Flagged for notice override.', 'warning');
     }
+  };
+
+  const openEditHousekeepingModal = (h: HousekeepingRequest) => {
+    setOpenActionMenuId(null);
+    setEditingHkp(h);
+    setEditHkpDate(h.scheduleDate);
+    setEditHkpFreq(h.frequency === 'Bi-Weekly' ? 'Bi-Monthly' : (h.frequency || 'Single Use'));
+    setEditHkpSlot((h.timeSlot as any) || 'Morning');
+    setEditHkpType(h.cleaningType || 'Standard Clean');
+    setEditHkpNotes(h.notes || '');
+  };
+
+  const handleSaveEditHousekeeping = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingHkp || !editHkpDate) return;
+    if (editHkpDate < TODAY_STR && editHkpDate !== editingHkp.scheduleDate) {
+      showToast('Cannot move housekeeping to a past date.', 'error');
+      return;
+    }
+    const newPrice = getCleaningPrice(editHkpFreq);
+    await onUpdateHousekeeping(editingHkp.id, {
+      scheduleDate: editHkpDate,
+      frequency: editHkpFreq,
+      timeSlot: editHkpSlot,
+      cleaningType: editHkpType,
+      priceValue: newPrice,
+      notes: editHkpNotes,
+    });
+    showToast(`Updated schedule for ${editingHkp.tenantName} (${editHkpFreq} - €${newPrice}).`, 'success');
+    setEditingHkp(null);
   };
 
   // Support ticket priority badges
@@ -512,7 +581,21 @@ export default function HousekeepingView({
   const openCount = unresolvedTickets.filter(t => t.status === 'Open').length;
   const inProgressCount = unresolvedTickets.filter(t => t.status === 'In Progress').length;
 
-  const categoriesList = ['Plumbing', 'Electrical', 'Internet/Wi-Fi', 'Appliance', 'Key/Access', 'Other'];
+  const categoriesList = [
+    'Plumbing',
+    'Electrical',
+    'Heating',
+    'Internet/Wi-Fi',
+    'Appliance',
+    'Key/Access',
+    'Payment/Billing',
+    'Cleaning',
+    'Pests',
+    'Noise',
+    'Lease/Extension',
+    'Check-out',
+    'Other',
+  ];
 
   const chartData = categoriesList.map(cat => {
     const catTickets = unresolvedTickets.filter(t => t.category === cat);
@@ -556,14 +639,10 @@ export default function HousekeepingView({
     return matchCategory && matchPriority && matchStaff;
   });
 
-  const categoryCounts = {
-    Plumbing: unresolvedTickets.filter(t => t.category === 'Plumbing').length,
-    Electrical: unresolvedTickets.filter(t => t.category === 'Electrical').length,
-    'Internet/Wi-Fi': unresolvedTickets.filter(t => t.category === 'Internet/Wi-Fi').length,
-    Appliance: unresolvedTickets.filter(t => t.category === 'Appliance').length,
-    'Key/Access': unresolvedTickets.filter(t => t.category === 'Key/Access').length,
-    Other: unresolvedTickets.filter(t => t.category === 'Other').length,
-  };
+  const categoryCounts = categoriesList.reduce((acc, cat) => {
+    acc[cat] = unresolvedTickets.filter(t => t.category === cat).length;
+    return acc;
+  }, {} as Record<string, number>);
 
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {
@@ -620,6 +699,12 @@ export default function HousekeepingView({
             <Wrench className="h-4 w-4" />
             <span>Maintenance Tickets Board</span>
           </button>
+          <HelpTooltip
+            title="Housekeeping & Maintenance Guide"
+            description="Switch between scheduled suite cleanings and the Kanban work-order board. Assign technicians, track 24-48h notice checks, and export CSV logs."
+            docId="staff-housekeeping-tickets"
+            context="staff"
+          />
         </div>
 
         {activeSubTab === 'housekeeping' && (
@@ -666,7 +751,15 @@ export default function HousekeepingView({
           <div className="bg-white rounded-2xl border border-brand-border overflow-hidden shadow-xs">
             <div className="p-6 border-b border-brand-border flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-brand-surface">
               <div>
-                <h4 className="font-bold text-brand-dark text-sm font-serif italic">Room Cleaning & Maintenance</h4>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-bold text-brand-dark text-sm font-serif italic">Room Cleaning & Maintenance</h4>
+                  <HelpTooltip
+                    title="List & Calendar Dispatch"
+                    description="Toggle Calendar View to spot Busy days and click individual tasks. Notice Check flags resident cleanings booked with under 24-48h lead time."
+                    docId="staff-housekeeping-tickets"
+                    context="staff"
+                  />
+                </div>
                 <p className="text-[10px] text-brand-stone font-medium">Tracking professional housekeeping requests and facility tasks</p>
               </div>
 
@@ -674,15 +767,15 @@ export default function HousekeepingView({
                 <div className="flex gap-3 text-[10px] font-bold text-brand-secondary">
                   <div className="flex items-center gap-1">
                     <span className="w-2 h-2 rounded-full bg-brand-stone" />
-                    <span>Monthly: €140</span>
+                    <span>Monthly: €{settings?.pricingTiers?.housekeepingMonthly ?? 140}</span>
                   </div>
                   <div className="flex items-center gap-1">
                     <span className="w-2 h-2 rounded-full bg-brand-stone" />
-                    <span>Bi-Weekly: €120</span>
+                    <span>Bi-Monthly: €{settings?.pricingTiers?.housekeepingBiWeekly ?? 120}</span>
                   </div>
                   <div className="flex items-center gap-1">
                     <span className="w-2 h-2 rounded-full bg-brand-stone" />
-                    <span>Single Clean: €40</span>
+                    <span>Single Clean: €{settings?.pricingTiers?.housekeepingSingle ?? 40}</span>
                   </div>
                 </div>
 
@@ -741,20 +834,25 @@ export default function HousekeepingView({
                       <tr key={h.id} className="hover:bg-brand-surface/40 transition-colors">
                         <td className="px-6 py-4">
                           <p className="font-bold text-brand-dark">{h.tenantName}</p>
-                          <p className="text-[10px] text-brand-stone font-semibold">{h.roomNumber} ({h.building})</p>
+                          <p className="text-[10px] text-brand-stone font-semibold">{formatSuiteLabel(h.roomNumber)} ({h.building})</p>
                         </td>
                         <td className="px-6 py-4 font-bold text-brand-dark font-mono">
-                          {h.scheduleDate}
+                          {formatDisplayDate(h.scheduleDate)}
                         </td>
                         <td className="px-6 py-4 text-brand-stone font-mono">
-                          {h.requestedAt}
+                          {formatDisplayDate(h.requestedAt)}
                         </td>
                         <td className="px-6 py-4">
                           {getNoticeLevelBadge(h.requestedAt, h.scheduleDate)}
                         </td>
                         <td className="px-6 py-4">
-                          <p className="font-bold text-brand-dark">{h.frequency}</p>
-                          <p className="text-[10px] text-brand-stone font-semibold tracking-wider font-mono">€{h.priceValue}</p>
+                          <p className="font-bold text-brand-dark">
+                            {h.frequency === 'Bi-Weekly' ? 'Bi-Monthly' : h.frequency}
+                            {h.cleaningType ? ` · ${h.cleaningType}` : ''}
+                          </p>
+                          <p className="text-[10px] text-brand-stone font-semibold tracking-wider font-mono">
+                            €{h.priceValue}{h.timeSlot ? ` · ${h.timeSlot}` : ''}
+                          </p>
                         </td>
                         <td className="px-6 py-4">
                           <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -818,10 +916,22 @@ export default function HousekeepingView({
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={() => openEditHousekeepingModal(h)}
+                                      className="w-full px-3 py-2 text-left font-semibold text-brand-dark hover:bg-brand-surface flex items-center space-x-2 transition-colors cursor-pointer"
+                                    >
+                                      <Calendar className="h-3.5 w-3.5 text-brand-primary shrink-0" />
+                                      <span>Edit Schedule / Plan</span>
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => {
                                         setOpenActionMenuId(null);
+                                        if (h.scheduleDate > TODAY_STR) {
+                                          showToast(`Cannot set In Progress for future visit (${formatDisplayDate(h.scheduleDate)}).`, 'warning');
+                                          return;
+                                        }
                                         onUpdateHousekeeping(h.id, 'In Progress');
-                                        onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${h.tenantName} in ${h.roomNumber}.`);
+                                        onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${h.tenantName} in ${formatSuiteLabel(h.roomNumber)}.`);
                                         showToast(`Cleaning started for ${h.tenantName}.`, 'info');
                                       }}
                                       className="w-full px-3 py-2 text-left font-semibold text-amber-700 hover:bg-amber-50 flex items-center space-x-2 transition-colors cursor-pointer"
@@ -849,10 +959,22 @@ export default function HousekeepingView({
                                   <div className="py-0.5">
                                     <button
                                       type="button"
+                                      onClick={() => openEditHousekeepingModal(h)}
+                                      className="w-full px-3 py-2 text-left font-semibold text-brand-dark hover:bg-brand-surface flex items-center space-x-2 transition-colors cursor-pointer"
+                                    >
+                                      <Calendar className="h-3.5 w-3.5 text-brand-primary shrink-0" />
+                                      <span>Edit Schedule / Plan</span>
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => {
                                         setOpenActionMenuId(null);
+                                        if (h.scheduleDate > TODAY_STR) {
+                                          showToast(`Cannot set In Progress for future visit (${formatDisplayDate(h.scheduleDate)}).`, 'warning');
+                                          return;
+                                        }
                                         onUpdateHousekeeping(h.id, 'In Progress');
-                                        onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${h.tenantName} in ${h.roomNumber}.`);
+                                        onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${h.tenantName} in ${formatSuiteLabel(h.roomNumber)}.`);
                                         showToast(`Cleaning started for ${h.tenantName}.`, 'info');
                                       }}
                                       className="w-full px-3 py-2 text-left font-semibold text-amber-700 hover:bg-amber-50 flex items-center space-x-2 transition-colors cursor-pointer"
@@ -1207,7 +1329,7 @@ export default function HousekeepingView({
                 >
                   <option value="" disabled>-- Select Resident --</option>
                   {tenants.map(t => (
-                    <option key={t.id} value={t.id}>{t.name} - Suite {t.roomNumber} ({t.building})</option>
+                    <option key={t.id} value={t.id}>{t.name} - {formatSuiteLabel(t.roomNumber)} ({t.building})</option>
                   ))}
                 </select>
               </div>
@@ -1219,12 +1341,9 @@ export default function HousekeepingView({
                   onChange={(e) => setNewTicketCategory(e.target.value)}
                   className="w-full p-2.5 bg-brand-surface border border-brand-border rounded-xl text-xs font-semibold focus:outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary/20 appearance-none transition-all cursor-pointer"
                 >
-                  <option value="Plumbing">Plumbing</option>
-                  <option value="Electrical">Electrical</option>
-                  <option value="Internet/Wi-Fi">Internet/Wi-Fi</option>
-                  <option value="Appliance">Appliance</option>
-                  <option value="Key/Access">Key/Access</option>
-                  <option value="Other">Other</option>
+                  {categoriesList.map(cat => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
                 </select>
               </div>
 
@@ -1314,10 +1433,10 @@ export default function HousekeepingView({
                 </span>
                 <h3 className="font-bold text-brand-dark text-base mt-2 font-serif italic">
                   {selectedCalendarTask.type === 'hk' 
-                    ? `Cleaning for Suite ${selectedCalendarTask.data.roomNumber}` 
+                    ? `Cleaning for ${formatSuiteLabel(selectedCalendarTask.data.roomNumber)}` 
                     : selectedCalendarTask.data.subject}
                 </h3>
-                <p className="text-[11px] text-brand-stone font-medium">Room: {selectedCalendarTask.data.roomNumber} ({selectedCalendarTask.data.building})</p>
+                <p className="text-[11px] text-brand-stone font-medium">{formatSuiteLabel(selectedCalendarTask.data.roomNumber)} ({selectedCalendarTask.data.building})</p>
               </div>
               <button 
                 onClick={() => setSelectedCalendarTask(null)}
@@ -1409,8 +1528,12 @@ export default function HousekeepingView({
                           </button>
                           <button
                             onClick={() => {
+                              if (selectedCalendarTask.data.scheduleDate > TODAY_STR) {
+                                showToast(`Cannot set In Progress for future visit (${formatDisplayDate(selectedCalendarTask.data.scheduleDate)}).`, 'warning');
+                                return;
+                              }
                               onUpdateHousekeeping(selectedCalendarTask.data.id, 'In Progress');
-                              onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${selectedCalendarTask.data.tenantName} in ${selectedCalendarTask.data.roomNumber}.`);
+                              onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${selectedCalendarTask.data.tenantName} in ${formatSuiteLabel(selectedCalendarTask.data.roomNumber)}.`);
                               showToast(`Cleaning started for ${selectedCalendarTask.data.tenantName}.`, 'info');
                               setSelectedCalendarTask(null);
                             }}
@@ -1436,8 +1559,12 @@ export default function HousekeepingView({
                           </button>
                           <button
                             onClick={() => {
+                              if (selectedCalendarTask.data.scheduleDate > TODAY_STR) {
+                                showToast(`Cannot set In Progress for future visit (${formatDisplayDate(selectedCalendarTask.data.scheduleDate)}).`, 'warning');
+                                return;
+                              }
                               onUpdateHousekeeping(selectedCalendarTask.data.id, 'In Progress');
-                              onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${selectedCalendarTask.data.tenantName} in ${selectedCalendarTask.data.roomNumber}.`);
+                              onAddActivity('addon', 'Housekeeping Started', `Cleaning started for ${selectedCalendarTask.data.tenantName} in ${formatSuiteLabel(selectedCalendarTask.data.roomNumber)}.`);
                               showToast(`Cleaning started for ${selectedCalendarTask.data.tenantName}.`, 'info');
                               setSelectedCalendarTask(null);
                             }}
@@ -1576,7 +1703,15 @@ export default function HousekeepingView({
           {/* Dashboard Header and View Switcher */}
           <div className="bg-white p-4 rounded-2xl border border-brand-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-xs">
             <div>
-              <h4 className="font-bold text-brand-dark text-sm font-serif italic">Maintenance Analytics & Dispatch</h4>
+              <div className="flex items-center gap-2">
+                <h4 className="font-bold text-brand-dark text-sm font-serif italic">Maintenance Analytics & Dispatch</h4>
+                <HelpTooltip
+                  title="Kanban Board & Status Charts"
+                  description="Move support incidents across Open, Active Progress, and Resolved lanes, assign staff members, or switch to Status Dashboard analytics."
+                  docId="staff-housekeeping-tickets"
+                  context="staff"
+                />
+              </div>
               <p className="text-[10px] text-brand-stone font-medium">Manage and optimize property incidents via agile Kanban lanes or interactive density charts</p>
             </div>
             
@@ -1997,12 +2132,9 @@ export default function HousekeepingView({
                           className="w-full text-xs font-semibold text-brand-dark bg-white border border-brand-border rounded-lg p-1.5 focus:outline-none"
                         >
                           <option value="All">All Categories</option>
-                          <option value="Plumbing">Plumbing</option>
-                          <option value="Electrical">Electrical</option>
-                          <option value="Internet/Wi-Fi">Internet/Wi-Fi</option>
-                          <option value="Appliance">Appliance</option>
-                          <option value="Key/Access">Key/Access</option>
-                          <option value="Other">Other</option>
+                          {categoriesList.map(cat => (
+                            <option key={cat} value={cat}>{cat}</option>
+                          ))}
                         </select>
                       </div>
 
@@ -2199,7 +2331,7 @@ export default function HousekeepingView({
                                 </div>
                                 <div className="flex items-center gap-1">
                                   <MapPin className="h-3 w-3 text-brand-stone shrink-0" />
-                                  <span>Suite {ticket.roomNumber} ({ticket.building})</span>
+                                  <span>{formatSuiteLabel(ticket.roomNumber)} ({ticket.building})</span>
                                 </div>
                               </div>
 
@@ -2402,10 +2534,12 @@ export default function HousekeepingView({
                   onChange={(e) => setNewTenantId(e.target.value)}
                   className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
                 >
-                  <option value="" disabled>-- Select Resident --</option>
-                  {tenants.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name} ({t.roomNumber} - {t.building})</option>
-                  ))}
+                  <option value="" disabled>-- Select Active Resident --</option>
+                  {tenants
+                    .filter((t) => t.status !== 'Checked-Out')
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>{t.name} ({formatSuiteLabel(t.roomNumber)} - {t.building})</option>
+                    ))}
                 </select>
               </div>
 
@@ -2414,9 +2548,9 @@ export default function HousekeepingView({
                 <label className="block font-bold text-brand-stone">Cleaning Interval & Rates</label>
                 <div className="grid grid-cols-3 gap-2">
                   {[
-                    { id: 'Single Use', label: 'Single Use', desc: '€40.00/use' },
-                    { id: 'Bi-Weekly', label: 'Bi-Weekly', desc: '€120.00/Mo' },
-                    { id: 'Monthly', label: 'Monthly', desc: '€140.00/Mo' }
+                    { id: 'Single Use', label: 'Single Use', desc: `€${settings?.pricingTiers?.housekeepingSingle ?? 40}.00/use` },
+                    { id: 'Bi-Monthly', label: 'Bi-Monthly', desc: `€${settings?.pricingTiers?.housekeepingBiWeekly ?? 120}.00/Mo` },
+                    { id: 'Monthly', label: 'Monthly', desc: `€${settings?.pricingTiers?.housekeepingMonthly ?? 140}.00/Mo` }
                   ].map((freq) => {
                     const isSelected = newFrequency === freq.id;
                     return (
@@ -2438,12 +2572,56 @@ export default function HousekeepingView({
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Cleaning Type</label>
+                  <select
+                    value={newCleaningType}
+                    onChange={(e) => setNewCleaningType(e.target.value)}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                  >
+                    <option value="Standard Clean">Standard Clean</option>
+                    <option value="Deep Clean">Deep Clean</option>
+                    <option value="Linen & Towel Change">Linen & Towel Change</option>
+                    <option value="Turnover / Move-out Prep">Turnover / Move-out Prep</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Preferred Time Slot</label>
+                  <select
+                    value={newTimeSlot}
+                    onChange={(e) => setNewTimeSlot(e.target.value as any)}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                  >
+                    <option value="Morning">Morning (09:00-12:00)</option>
+                    <option value="Midday">Midday (12:00-15:00)</option>
+                    <option value="Afternoon">Afternoon (15:00-18:00)</option>
+                  </select>
+                </div>
+              </div>
+
+              {newFrequency !== 'Single Use' && (
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Repeat Visit Count</label>
+                  <select
+                    value={repeatVisitCount}
+                    onChange={(e) => setRepeatVisitCount(Number(e.target.value))}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                  >
+                    <option value={1}>1 initial visit only</option>
+                    <option value={3}>Generate 3 recurring scheduled visits</option>
+                    <option value={6}>Generate 6 recurring scheduled visits</option>
+                  </select>
+                </div>
+              )}
+
               {/* Cleaning Date */}
               <div className="space-y-1.5">
                 <label className="block font-bold text-brand-stone">Cleaning Date</label>
                 <input
                   type="date"
                   required
+                  min={TODAY_STR}
                   value={newDate}
                   onChange={(e) => setNewDate(e.target.value)}
                   className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary"
@@ -2468,9 +2646,12 @@ export default function HousekeepingView({
               {/* Notes */}
               <div className="space-y-1.5">
                 <label className="block font-bold text-brand-stone">Cleaning Instructions / Notes</label>
+                <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1">
+                  <strong>GDPR Art. 9 Note:</strong> Operational instructions only — do not enter health, allergy, or medical info.
+                </p>
                 <textarea
                   rows={2}
-                  placeholder="e.g., Allergen-free vacuum, clean room only"
+                  placeholder="e.g., Focus on kitchen & bath, fragrance-neutral cleaning agent requested"
                   value={newNotes}
                   onChange={(e) => setNewNotes(e.target.value)}
                   className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-1 focus:ring-brand-primary leading-relaxed placeholder-brand-stone/60"
@@ -2493,6 +2674,92 @@ export default function HousekeepingView({
                 </button>
               </div>
 
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Existing Housekeeping Booking Modal */}
+      {editingHkp && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl border border-brand-border max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-brand-border pb-3">
+              <div>
+                <h4 className="font-bold text-brand-dark text-sm font-serif">Edit Housekeeping Schedule</h4>
+                <p className="text-[10px] text-brand-stone">{editingHkp.tenantName} • {formatSuiteLabel(editingHkp.roomNumber)}</p>
+              </div>
+              <button type="button" onClick={() => setEditingHkp(null)} className="p-1 text-brand-stone hover:text-brand-dark cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditHousekeeping} className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <label className="block font-bold text-brand-stone">Frequency</label>
+                <select
+                  value={editHkpFreq}
+                  onChange={e => setEditHkpFreq(e.target.value as any)}
+                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-semibold text-brand-dark"
+                >
+                  <option value="Single Use">Single Use (€{settings?.pricingTiers?.housekeepingSingle ?? 40})</option>
+                  <option value="Bi-Monthly">Bi-Monthly (€{settings?.pricingTiers?.housekeepingBiWeekly ?? 120})</option>
+                  <option value="Monthly">Monthly (€{settings?.pricingTiers?.housekeepingMonthly ?? 140})</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Scheduled Date</label>
+                  <input
+                    type="date"
+                    required
+                    min={TODAY_STR}
+                    value={editHkpDate}
+                    onChange={e => setEditHkpDate(e.target.value)}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-mono font-bold text-brand-dark"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Time Slot</label>
+                  <select
+                    value={editHkpSlot}
+                    onChange={e => setEditHkpSlot(e.target.value as any)}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-semibold text-brand-dark"
+                  >
+                    <option value="Morning">Morning (09:00-12:00)</option>
+                    <option value="Midday">Midday (12:00-15:00)</option>
+                    <option value="Afternoon">Afternoon (15:00-18:00)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block font-bold text-brand-stone">Cleaning Type</label>
+                <select
+                  value={editHkpType}
+                  onChange={e => setEditHkpType(e.target.value)}
+                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-semibold text-brand-dark"
+                >
+                  <option value="Standard Clean">Standard Clean</option>
+                  <option value="Deep Clean">Deep Clean</option>
+                  <option value="Linen & Towel Change">Linen & Towel Change</option>
+                  <option value="Turnover / Move-out Prep">Turnover / Move-out Prep</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="block font-bold text-brand-stone">Instructions</label>
+                <textarea
+                  rows={2}
+                  value={editHkpNotes}
+                  onChange={e => setEditHkpNotes(e.target.value)}
+                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 text-brand-dark"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button type="button" onClick={() => setEditingHkp(null)} className="flex-1 py-2 border border-brand-border rounded-lg font-bold text-brand-secondary cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" className="flex-1 py-2 bg-brand-primary text-white rounded-lg font-bold cursor-pointer">
+                  Save Changes
+                </button>
+              </div>
             </form>
           </div>
         </div>

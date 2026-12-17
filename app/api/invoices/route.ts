@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { invoices, tenants } from '../../../server/schema';
-import { eq } from 'drizzle-orm';
+import { eq, or, ilike } from 'drizzle-orm';
 import { sendInvoiceNotificationEmail } from '../../../lib/email';
-import { formatId } from '../../../lib/formatId';
+import { formatId, resolveInvoiceDisplayNumber } from '../../../lib/formatId';
 import { BILLING_ROLES, getTenantForSession, isStaffRole, requireAuth, requireRoles } from '../../../lib/apiAuth';
 import { getAppBaseUrl } from '../../../lib/appUrl';
 
@@ -20,6 +20,7 @@ export async function GET() {
     const baseQuery = db
       .select({
         id: invoices.id,
+        invoiceNumber: invoices.invoiceNumber,
         tenantId: invoices.tenantId,
         amount: invoices.amount,
         status: invoices.status,
@@ -63,11 +64,13 @@ export async function GET() {
       let resolvedTenantName = r.tenantName;
       let resolvedRoomNumber = r.roomNumber;
       let resolvedBuilding = r.building;
-      let invoiceNumber: string | null = null;
+      let invoiceNumber: string | null = r.invoiceNumber || null;
 
       if (r.notes) {
-        const invMatch = r.notes.match(/Invoice No:\s*([^\s|;]+)/i);
-        if (invMatch) invoiceNumber = invMatch[1].trim();
+        if (!invoiceNumber) {
+          const invMatch = r.notes.match(/Invoice No:\s*([^\s|;]+)/i);
+          if (invMatch) invoiceNumber = invMatch[1].trim();
+        }
 
         if (!resolvedTenantName) {
           const resMatch = r.notes.match(/(?:Resident|Tenant|Guest):\s*([^|;]+)/i);
@@ -99,19 +102,25 @@ export async function GET() {
       const sentToTenant = Boolean(sentMatch && !sentMatch[1].toLowerCase().includes('no'));
       const sentToTenantAt = sentMatch ? sentMatch[1].trim() : undefined;
 
-      // Provide sensible fallback for legacy rows where tenant was not saved
       if (!resolvedTenantName && isGenerated) {
-        resolvedTenantName = 'Max Mustermann';
-        resolvedRoomNumber = resolvedRoomNumber || '618';
+        resolvedTenantName = 'Walk-In / Unassigned';
+        resolvedRoomNumber = resolvedRoomNumber || 'Unassigned';
         resolvedBuilding = resolvedBuilding || 'Seven Rocks';
       }
+
+      const displayNumber = resolveInvoiceDisplayNumber({
+        id: r.id,
+        invoiceNumber,
+        notes: r.notes,
+        description: r.description,
+      });
 
       return {
         ...r,
         tenantName: resolvedTenantName || null,
         roomNumber: resolvedRoomNumber || null,
         building: resolvedBuilding || null,
-        invoiceNumber: invoiceNumber || null,
+        invoiceNumber: invoiceNumber || displayNumber,
         isGenerated,
         sentToTenant,
         sentToTenantAt,
@@ -132,8 +141,31 @@ export async function POST(req: Request) {
 
     const data = await req.json();
 
-    // 1. Identify human-readable invoice number if provided as non-UUID id or invoiceNumber
-    const customInvoiceNumber = data.invoiceNumber || (data.id && !isValidUUID(data.id) ? String(data.id).trim() : null);
+    // 1. Identify human-readable invoice number (or generate a unique SR number)
+    const rawCustomNo = data.invoiceNumber || (data.id && !isValidUUID(data.id) ? String(data.id).trim() : null);
+    const customInvoiceNumber = rawCustomNo
+      ? String(rawCustomNo).trim()
+      : `SR${new Date().getFullYear()}${String(Math.floor(10000 + Math.random() * 90000))}`;
+
+    // Enforce duplicate prevention on human invoice number
+    if (customInvoiceNumber) {
+      const dupes = await db
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(
+          or(
+            ilike(invoices.invoiceNumber, customInvoiceNumber),
+            ilike(invoices.notes, `%Invoice No: ${customInvoiceNumber}%`)
+          )
+        )
+        .limit(1);
+      if (dupes.length > 0) {
+        return NextResponse.json(
+          { error: `Invoice number "${customInvoiceNumber}" already exists.` },
+          { status: 409 }
+        );
+      }
+    }
 
     // 2. Format notes, appending invoice number and resident metadata if provided
     let finalNotes: string | null = null;
@@ -174,28 +206,62 @@ export async function POST(req: Request) {
       }
     }
 
-    // 4. Resolve amount (numeric NOT NULL in PostgreSQL schema)
-    const rawAmount = data.amount ?? data.totalAmount ?? data.rentAmount ?? 0;
-    const parsedAmount = typeof rawAmount === 'number' ? rawAmount : parseFloat(String(rawAmount).replace(/[^0-9.-]/g, '')) || 0;
-    const amountStr = parsedAmount.toFixed(2);
+    // 4. Reconcile subtotal, VAT rate, VAT amount, and grand total safely
+    const parseMonetary = (v: any, fallback = 0): number => {
+      if (v === undefined || v === null || v === '') return fallback;
+      const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^0-9.-]/g, ''));
+      return isNaN(n) ? fallback : n;
+    };
 
-    // 5. Resolve required and breakdown fields
+    const rentNum = parseMonetary(data.rentAmount, 0);
+    const extraNum = parseMonetary(data.extraPersonSurcharge, 0);
+    const addOnNum = parseMonetary(data.addOnTotal, 0);
+    const adminNum = parseMonetary(data.adminFee, 0);
+    const depositNum = parseMonetary(data.depositAmount, 0);
+    const componentSum = Number((rentNum + extraNum + addOnNum + adminNum + depositNum).toFixed(2));
+
+    const explicitSubtotal = data.subtotal !== undefined && data.subtotal !== null ? parseMonetary(data.subtotal, 0) : null;
+    const subtotalNum =
+      explicitSubtotal !== null && (componentSum === 0 || Math.abs(explicitSubtotal - componentSum) <= 0.05)
+        ? explicitSubtotal
+        : componentSum > 0
+        ? componentSum
+        : parseMonetary(data.amount ?? data.totalAmount, 0);
+
+    let vatAmountNum =
+      data.vatAmount !== undefined && data.vatAmount !== null ? parseMonetary(data.vatAmount, 0) : 0;
+    let vatRateNum =
+      data.vatRate !== undefined && data.vatRate !== null ? parseMonetary(data.vatRate, 0) : 10;
+
+    if (vatRateNum === 0 && vatAmountNum > 0 && subtotalNum > 0) {
+      vatRateNum = Number(((vatAmountNum / subtotalNum) * 100).toFixed(1));
+    } else if (data.vatAmount === undefined && vatRateNum > 0 && subtotalNum > 0) {
+      vatAmountNum = Number(((subtotalNum * vatRateNum) / 100).toFixed(2));
+    }
+
+    const extraTaxesNum = parseMonetary(data.extraTaxes, 0);
+    const computedGrandTotal = Number((subtotalNum + vatAmountNum + extraTaxesNum).toFixed(2));
+    const parsedIncomingAmount = parseMonetary(data.amount ?? data.totalAmount, computedGrandTotal);
+    const finalTotalNum = computedGrandTotal > 0 ? computedGrandTotal : parsedIncomingAmount;
+
+    const amountStr = finalTotalNum.toFixed(2);
     const dueDate = data.dueDate || data.date || new Date().toISOString().split('T')[0];
     const type = data.type || 'Standard Invoice';
     const status = data.status || 'Pending';
     const description = data.description || (customInvoiceNumber ? `Invoice ${customInvoiceNumber}` : null);
 
-    const rentAmountStr = data.rentAmount !== undefined ? String(data.rentAmount) : null;
-    const extraPersonSurchargeStr = String(data.extraPersonSurcharge ?? 0);
-    const addOnTotalStr = String(data.addOnTotal ?? 0);
-    const adminFeeStr = String(data.adminFee ?? 0);
-    const depositAmountStr = String(data.depositAmount ?? 0);
-    const subtotalStr = data.subtotal !== undefined ? String(data.subtotal) : amountStr;
-    const vatRateStr = String(data.vatRate ?? 10);
-    const vatAmountStr = data.vatAmount !== undefined ? String(data.vatAmount) : null;
+    const rentAmountStr = data.rentAmount !== undefined ? rentNum.toFixed(2) : (componentSum > 0 ? rentNum.toFixed(2) : subtotalNum.toFixed(2));
+    const extraPersonSurchargeStr = extraNum.toFixed(2);
+    const addOnTotalStr = addOnNum.toFixed(2);
+    const adminFeeStr = adminNum.toFixed(2);
+    const depositAmountStr = depositNum.toFixed(2);
+    const subtotalStr = subtotalNum.toFixed(2);
+    const vatRateStr = String(vatRateNum);
+    const vatAmountStr = vatAmountNum.toFixed(2);
 
     // 6. Build clean insert payload containing strictly valid schema columns
     const insertPayload: any = {
+      invoiceNumber: customInvoiceNumber,
       tenantId: validTenantId,
       amount: amountStr,
       status,

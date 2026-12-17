@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { 
   Users, 
   DoorOpen, 
@@ -145,9 +146,28 @@ export default function DashboardView({
       {/* Intro Welcome & Quick Status Banner */}
       <div className="bg-[#5A5A40] rounded-2xl p-6 text-white flex flex-col md:flex-row md:items-center justify-between shadow-brand border border-[#4A4A33]">
         <div className="space-y-1">
-          <h3 className="text-xl font-bold font-serif tracking-tight !text-white">Welcome back, Property Team</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-xl font-bold font-serif tracking-tight !text-white">Welcome back, Property Team</h3>
+            <HelpTooltip
+              title="Staff Overview Dashboard"
+              description="Monitor live portfolio occupancy, verification readiness, recent resident actions, and launch CSV exports or quick policy summaries."
+              docId="staff-overview"
+              context="staff"
+              variant="onDark"
+            />
+          </div>
           <p className="text-xs text-[#E5E0D8]/80 font-medium">
-            Seven Rocks Portfolio: <span className="font-semibold text-white">2 active complexes</span>. Currently managing {tenants.length} leaseholders.
+            {(() => {
+              const uniqueComplexes = new Set(
+                tenants.map(t => (t.building || '').trim()).filter(b => b && b !== 'Unknown')
+              );
+              const count = Math.max(1, uniqueComplexes.size);
+              return (
+                <>
+                  Seven Rocks Portfolio: <span className="font-semibold text-white">{count} {count === 1 ? 'active complex' : 'active complexes'}</span>. Currently managing {tenants.length} leaseholders.
+                </>
+              );
+            })()}
           </p>
         </div>
         <div className="mt-4 md:mt-0 flex space-x-3">
@@ -396,6 +416,12 @@ export default function DashboardView({
                     <ClipboardCheck className="h-4 w-4" />
                   </div>
                   <h4 className="font-bold text-brand-dark text-sm font-serif">Staff Verification Overview</h4>
+                  <HelpTooltip
+                    title="Staff Verification Checklist"
+                    description="Tracks manual sign-off for rent, deposit, setup fee, handover inspection, and departure clearance. Open the Matrix to approve items or extend leases."
+                    docId="staff-verification"
+                    context="staff"
+                  />
                 </div>
                 <Link
                   href="/dashboard/verification"
@@ -421,11 +447,11 @@ export default function DashboardView({
                 <div className="p-2.5 bg-brand-surface rounded-xl border border-brand-border space-y-0.5">
                   <span className="text-[10px] text-brand-stone font-bold uppercase">Deposit Verified</span>
                   <p className="text-base font-serif font-bold text-brand-dark">
-                    {tenants.filter(t => t.depositStatus === 'Paid' || t.verificationChecklist?.securityDeposit?.status === 'Approved').length} <span className="text-xs font-normal text-brand-stone font-sans">/ {tenants.length}</span>
+                    {tenants.filter(t => t.verificationChecklist?.securityDeposit?.status === 'Approved' && t.depositStatus === 'Paid').length} <span className="text-xs font-normal text-brand-stone font-sans">/ {tenants.length}</span>
                   </p>
                 </div>
                 <div className="p-2.5 bg-brand-surface rounded-xl border border-brand-border space-y-0.5">
-                  <span className="text-[10px] text-brand-stone font-bold uppercase">Admin Fee</span>
+                  <span className="text-[10px] text-brand-stone font-bold uppercase">One-Time Admin Fee</span>
                   <p className="text-base font-serif font-bold text-brand-dark">
                     {tenants.filter(t => t.verificationChecklist?.adminFee?.status === 'Approved').length} <span className="text-xs font-normal text-brand-stone font-sans">/ {tenants.length}</span>
                   </p>
@@ -457,7 +483,7 @@ export default function DashboardView({
             <h5 className="font-bold text-white text-xs uppercase tracking-wider mb-2 font-serif">Key Policy Reminders</h5>
             <div className="space-y-3 text-xs leading-relaxed text-[#E5E0D8]/90">
               <p>
-                <strong className="text-white">Admin Move-In Fee:</strong> Enforce one-time <strong className="text-white">€90.00</strong> on move-in invoices.
+                <strong className="text-white">One-Time Admin Fee:</strong> Enforce one-time <strong className="text-white">€90.00</strong> on move-in invoices.
               </p>
               <p>
                 <strong className="text-white">Notice Rule:</strong> All housekeepings need <strong className="text-white">24-48 hours</strong> notice. Double-check timestamp of requests.
@@ -474,14 +500,24 @@ export default function DashboardView({
           <div className="bg-white rounded-2xl border border-brand-border p-6 shadow-xs h-full flex flex-col">
             <div className="flex items-center justify-between mb-6">
               <div>
-                <h4 className="font-bold text-brand-dark text-sm font-serif">System Activity Feed</h4>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-bold text-brand-dark text-sm font-serif">System Activity Feed</h4>
+                  <HelpTooltip
+                    title="Live Activity Stream"
+                    description="Chronological operational log of bookings, extensions, invoices, and ticket actions across residents and staff."
+                    docId="staff-overview"
+                    context="staff"
+                  />
+                </div>
                 <p className="text-[11px] text-brand-secondary font-medium">Real-time action log of tenants and staff</p>
               </div>
               <span className="text-[10px] font-bold text-brand-primary bg-brand-surface border border-brand-border px-2.5 py-1 rounded-md">Live Stream Active</span>
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto max-h-[380px] pr-2">
-              {activityLogs.map((log) => (
+              {activityLogs
+                .filter((log) => !(log.details || '').startsWith('DSG § 50 audit:'))
+                .map((log) => (
                 <div 
                   key={log.id} 
                   className="flex items-start space-x-3.5 p-3 rounded-xl bg-natural-cream/40 border border-natural-border hover:bg-natural-stone/50 hover:border-natural-orange/30 transition-all duration-300 ease-in-out animate-[fadeIn_0.6s_cubic-bezier(0.16,1,0.3,1)_both]"

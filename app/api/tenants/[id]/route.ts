@@ -1,9 +1,16 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../server/db';
 import { eq } from 'drizzle-orm';
+import { normalizeTenantDatePayload } from '../../../../lib/dates';
 import { tenants } from '../../../../server/schema';
-import { STAFF_ROLES, requireRoles } from '../../../../lib/apiAuth';
-import { PII_WIPED_LABEL, isIdentityDocName } from '../../../../lib/pii';
+import { ADMIN_ROLES, requireRoles } from '../../../../lib/apiAuth';
+import {
+  PII_WIPED_LABEL,
+  hasRealIdentityDocument,
+  isIdentityDocName,
+  sanitizeTenantPii,
+  stripDisallowedTenantWriteFields,
+} from '../../../../lib/pii';
 import { deleteTenantForStaff, destroyCloudinaryAssets, wipeIdentityAssetsOnly } from '../../../../lib/erasure';
 
 const isUUID = (str: string) =>
@@ -22,8 +29,8 @@ async function findExistingTenant(id: string, email?: string | null) {
   return null;
 }
 
-async function handleSaveTenant(id: string, data: any) {
-  delete data.id;
+async function handleSaveTenant(id: string, rawData: any) {
+  const data: Record<string, any> = stripDisallowedTenantWriteFields(rawData);
   data.propertyLocation = 'Seven Rocks';
 
   const existingTenant = await findExistingTenant(id, data.email);
@@ -48,7 +55,8 @@ async function handleSaveTenant(id: string, data: any) {
 
   const incomingIdUrl = typeof data.idDocumentUrl === 'string' ? data.idDocumentUrl.trim() : '';
   const prevIdUrl = existingTenant?.idDocumentUrl || '';
-  const hasRealIncomingId = Boolean(incomingIdUrl && incomingIdUrl !== PII_WIPED_LABEL);
+  const hasRealPrevId = hasRealIdentityDocument(prevIdUrl);
+  const hasRealIncomingId = hasRealIdentityDocument(incomingIdUrl);
   const idUrlChangedToNewFile = hasRealIncomingId && incomingIdUrl !== prevIdUrl;
 
   const prevIdentityDocUrls = new Set(
@@ -72,7 +80,7 @@ async function handleSaveTenant(id: string, data: any) {
     data.idVerificationStatus = 'reviewed';
     data.piiReviewedAt = existingTenant?.piiReviewedAt || data.piiReviewedAt || new Date();
     data.piiWipedAt = existingTenant?.piiWipedAt || data.piiWipedAt || new Date();
-    if (!existingTenant?.idUploadedAt && !data.idUploadedAt && (prevIdUrl || incomingIdUrl)) {
+    if (!existingTenant?.idUploadedAt && !data.idUploadedAt && (hasRealPrevId || hasRealIncomingId)) {
       data.idUploadedAt = new Date();
     }
 
@@ -87,28 +95,38 @@ async function handleSaveTenant(id: string, data: any) {
     }
 
     data.idDocumentUrl = PII_WIPED_LABEL;
+    data.idRejectionReason = null;
+  } else if (data.idVerificationStatus === 'rejected') {
+    data.piiReviewedAt = null;
+    data.piiWipedAt = null;
   } else if (idUrlChangedToNewFile || incomingIdentityDocAdded) {
-    // New identity document uploaded: start a fresh 48-hour upload window and clear old wipe markers.
+    // New identity document uploaded: start a fresh 48-hour upload window and clear old wipe/rejection markers.
     data.idUploadedAt = new Date();
     data.piiReviewedAt = null;
     data.piiWipedAt = null;
+    data.idRejectionReason = null;
 
-    if (idUrlChangedToNewFile && prevIdUrl && prevIdUrl !== PII_WIPED_LABEL) {
+    if (idUrlChangedToNewFile && hasRealPrevId) {
       await destroyCloudinaryAssets([prevIdUrl]);
     }
   } else if (!existingTenant && hasRealIncomingId && !data.idUploadedAt) {
     data.idUploadedAt = new Date();
   }
 
-  // Convert date strings to Date objects for Drizzle timestamp columns
-  if (data.checkedOutAt && typeof data.checkedOutAt === 'string') {
-    data.checkedOutAt = new Date(data.checkedOutAt);
+  if (data.contractVerified === true) {
+    data.contractRejectionReason = null;
+  } else if (
+    data.contractUrl &&
+    existingTenant?.contractUrl &&
+    data.contractUrl !== existingTenant.contractUrl
+  ) {
+    data.contractRejectionReason = null;
   }
-  if (data.scheduledDataPurgeDate && typeof data.scheduledDataPurgeDate === 'string') {
-    data.scheduledDataPurgeDate = new Date(data.scheduledDataPurgeDate);
-  }
-  if (data.dataPurgedAt && typeof data.dataPurgedAt === 'string') {
-    data.dataPurgedAt = new Date(data.dataPurgedAt);
+
+  // Normalize nullable PG date strings and convert timestamp strings cleanly
+  const dateNormalization = normalizeTenantDatePayload(data);
+  if (!dateNormalization.ok) {
+    return NextResponse.json({ error: dateNormalization.error }, { status: 400 });
   }
 
   let updated: any[] = [];
@@ -143,19 +161,20 @@ async function handleSaveTenant(id: string, data: any) {
     data.email = data.email.trim().toLowerCase();
     data.userId = data.userId || `user-${Date.now()}`;
 
-    updated = await db.insert(tenants).values(data).returning();
+    updated = await db.insert(tenants).values(data as typeof tenants.$inferInsert).returning();
   }
 
-  return updated[0];
+  return sanitizeTenantPii(updated[0]);
 }
 
-export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handleUpsertRequest(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const auth = await requireRoles(STAFF_ROLES);
+    const auth = await requireRoles(ADMIN_ROLES);
     if (auth.error) return auth.error;
     const { id } = await params;
     const data = await req.json();
     const result = await handleSaveTenant(id, data);
+    if (result instanceof NextResponse) return result;
     return NextResponse.json(result);
   } catch (error: any) {
     console.error('Failed to update tenant:', error);
@@ -163,18 +182,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   }
 }
 
-export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const auth = await requireRoles(STAFF_ROLES);
-    if (auth.error) return auth.error;
-    const { id } = await params;
-    const data = await req.json();
-    const result = await handleSaveTenant(id, data);
-    return NextResponse.json(result);
-  } catch (error: any) {
-    console.error('Failed to update tenant:', error);
-    return NextResponse.json({ error: 'An unexpected error occurred. Please try again later.' }, { status: 500 });
-  }
+export async function PUT(req: Request, context: { params: Promise<{ id: string }> }) {
+  return handleUpsertRequest(req, context);
+}
+
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  return handleUpsertRequest(req, context);
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {

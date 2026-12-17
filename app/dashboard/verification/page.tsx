@@ -26,11 +26,14 @@ export default function VerificationPage() {
   return (
     <StaffVerificationView
       tenants={ctx.tenants}
+      invoices={ctx.invoices}
       onUpdateTenant={ctx.onUpdateTenant}
       onAddActivity={ctx.onAddActivity}
       searchTerm={ctx.searchTerm}
       setSearchTerm={ctx.setSearchTerm}
       extensionRequests={ctx.extensionRequests}
+      onApproveExtensionRequest={ctx.onApproveExtensionRequest}
+      onRejectExtensionRequest={ctx.onRejectExtensionRequest}
     />
   );
 }

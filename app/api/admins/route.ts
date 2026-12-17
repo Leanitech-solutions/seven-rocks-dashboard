@@ -2,28 +2,25 @@ import { NextResponse } from 'next/server';
 import { db } from '../../../server/db';
 import { users } from '../../../server/schema';
 import { inArray } from 'drizzle-orm';
-import { parseSessionCookie, SESSION_COOKIE_NAME } from '../../../lib/auth';
-import { cookies } from 'next/headers';
+import { ADMIN_ROLES, STAFF_ROLES, requireRoles } from '../../../lib/apiAuth';
 
 export async function GET() {
   try {
-    const cookieStore = await cookies();
-    const sessionVal = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await parseSessionCookie(sessionVal);
+    const auth = await requireRoles(ADMIN_ROLES);
+    if (auth.error) return auth.error;
 
-    if (!session || !['admin', 'super_admin', 'operations', 'finance'].includes(session.role)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const allAdmins = await db.select({
-      id: users.id,
-      email: users.email,
-      fullName: users.fullName,
-      role: users.role,
-      status: users.status,
-      department: users.department,
-      createdAt: users.createdAt,
-    }).from(users).where(inArray(users.role, ['super_admin', 'admin', 'operations', 'finance']));
+    const allAdmins = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        role: users.role,
+        status: users.status,
+        department: users.department,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(inArray(users.role, [...STAFF_ROLES]));
 
     return NextResponse.json(allAdmins);
   } catch (err: any) {

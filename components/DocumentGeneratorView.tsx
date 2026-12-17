@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { LEGAL_ENTITY } from '../lib/legalEntity';
 import { 
   FileText, 
@@ -31,12 +32,16 @@ import {
 } from 'lucide-react';
 import { Tenant, Invoice } from '../types';
 import { SevenRocksLogo } from './SevenRocksLogo';
+import { addLeaseMonths, calculateLeaseMonths, getTodayIsoDate } from '../lib/dates';
+import { FEATURES } from '../lib/features';
+import { getDefaultMonthlyRentForPropertyType, resolveInvoiceDisplayNumber } from '../lib/formatId';
 
 interface DocumentGeneratorViewProps {
   tenants: Tenant[];
   invoices: Invoice[];
   onCreateInvoice?: (invoice: any) => Promise<any>;
   onSendInvoiceToTenant?: (invoiceId: string, email?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
+  onUpdateTenant?: (updatedTenant: Tenant) => Promise<void> | void;
   onAddActivity?: (type: 'tenant' | 'billing' | 'ticket' | 'notification' | 'addon', action: string, details: string) => void;
 }
 
@@ -103,6 +108,7 @@ export default function DocumentGeneratorView({
   invoices,
   onCreateInvoice,
   onSendInvoiceToTenant,
+  onUpdateTenant,
   onAddActivity
 }: DocumentGeneratorViewProps) {
   const [docType, setDocType] = useState<'invoice' | 'extension'>('invoice');
@@ -188,12 +194,59 @@ export default function DocumentGeneratorView({
   // Helper to format date as YYYY-MM-DD
   const formatDate = (date: Date) => date.toISOString().split('T')[0];
 
-  const defaultIssueDate = useMemo(() => formatDate(new Date()), []);
+  const defaultIssueDate = useMemo(() => getTodayIsoDate(), []);
   const defaultDueDate = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() + 14);
-    return formatDate(d);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }, []);
+
+  const nextDefaultInvoiceNumber = useMemo(() => {
+    const year = new Date().getFullYear();
+    const prefix = `SR${year}`;
+    let maxSeq = 10000;
+    for (const inv of invoices) {
+      const displayNo = resolveInvoiceDisplayNumber(inv);
+      const match = displayNo.match(new RegExp(`^${prefix}(\\d+)$`, 'i'));
+      if (match) {
+        const seq = parseInt(match[1], 10);
+        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+      }
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(5, '0')}`;
+  }, [invoices]);
+
+  const buildLineItemsForTenant = (tenant?: Tenant | null): InvoiceLineItem[] => {
+    const baseRent = tenant
+      ? (tenant.monthlyRent ?? getDefaultMonthlyRentForPropertyType(tenant.propertyType))
+      : 1200;
+    const baseVat = Number((baseRent * 0.1).toFixed(2));
+    const items: InvoiceLineItem[] = [
+      {
+        id: 'item-1',
+        description: 'Monthly Serviced Residence Fee',
+        amount: baseRent.toFixed(2),
+        vatPercent: '10%',
+        vatAmount: baseVat.toFixed(2),
+        extraTaxes: '0.00',
+        total: (baseRent + baseVat).toFixed(2),
+      },
+    ];
+    if (tenant?.hasExtraPerson) {
+      const extraAmt = 100;
+      const extraVat = Number((extraAmt * 0.1).toFixed(2));
+      items.push({
+        id: 'item-2',
+        description: 'Co-occupant Extra Surcharge',
+        amount: extraAmt.toFixed(2),
+        vatPercent: '10%',
+        vatAmount: extraVat.toFixed(2),
+        extraTaxes: '0.00',
+        total: (extraAmt + extraVat).toFixed(2),
+      });
+    }
+    return items;
+  };
 
   const isManualTenant = selectedTenantId === 'none' || selectedTenantId === '';
 
@@ -202,30 +255,68 @@ export default function DocumentGeneratorView({
     return tenants.find(t => t.id === selectedTenantId) || null;
   }, [tenants, selectedTenantId, isManualTenant]);
 
-  // Invoice Metadata State
+  const [hasCustomizedInvNum, setHasCustomizedInvNum] = useState(false);
+  const [hasSyncedInitialTenant, setHasSyncedInitialTenant] = useState(false);
+
+  // Invoice Metadata State (never pre-populates Max Mustermann or hardcoded ATU83198969)
   const [metadata, setMetadata] = useState<InvoiceMetadata>(() => {
     const initTenant = tenants[0];
     return {
-      invoiceNumber: 'SR202610002',
+      invoiceNumber: nextDefaultInvoiceNumber,
       invDate: defaultIssueDate,
       dueDate: defaultDueDate,
-      stayPeriod: initTenant?.contractStartDate && initTenant?.contractEndDate 
-        ? `${initTenant.contractStartDate} - ${initTenant.contractEndDate}`
-        : '01.10.2026 - 31.10.2026',
+      stayPeriod:
+        initTenant?.contractStartDate && initTenant?.contractEndDate
+          ? `${initTenant.contractStartDate} - ${initTenant.contractEndDate}`
+          : '',
       guestCount: initTenant?.hasExtraPerson ? '2' : '1',
-      tenantName: initTenant ? initTenant.name : 'Max Mustermann',
-      accommodation: initTenant 
-        ? `Unit ${initTenant.roomNumber}, ${initTenant.building}` 
-        : 'Laaer Berg Straße 47A, 1100 Wien',
-      tenantEmail: initTenant ? initTenant.email : 'guest@example.com',
-      tenantPhone: initTenant ? initTenant.phone : '+43 1 2345678',
-      tenantUid: 'ATU83198969'
+      tenantName: initTenant ? initTenant.name : '',
+      accommodation: initTenant
+        ? `Unit ${initTenant.roomNumber || 'Unassigned'}, ${initTenant.building || 'Seven Rocks'}`
+        : '',
+      tenantEmail: initTenant ? initTenant.email : '',
+      tenantPhone: initTenant ? initTenant.phone : '',
+      tenantUid: '',
     };
   });
 
-  // Keep metadata in sync when tenant changes if fields weren't customized
+  // Sync unique default invoice number as invoices load unless staff edited it
+  useEffect(() => {
+    if (!hasCustomizedInvNum) {
+      setMetadata(prev => ({ ...prev, invoiceNumber: nextDefaultInvoiceNumber }));
+    }
+  }, [nextDefaultInvoiceNumber, hasCustomizedInvNum]);
+
+  // Line items state
+  const [lineItems, setLineItems] = useState<InvoiceLineItem[]>(() => buildLineItemsForTenant(tenants[0]));
+
+  // Once tenants finish loading after initial mount, select & populate the first tenant cleanly
+  useEffect(() => {
+    if (!hasSyncedInitialTenant && tenants.length > 0 && (selectedTenantId === 'none' || !metadata.tenantName)) {
+      const first = tenants[0];
+      setSelectedTenantId(first.id);
+      setMetadata(prev => ({
+        ...prev,
+        tenantName: first.name,
+        tenantEmail: first.email,
+        tenantPhone: first.phone || '',
+        accommodation: `Unit ${first.roomNumber || 'Unassigned'}, ${first.building || 'Seven Rocks'}`,
+        stayPeriod:
+          first.contractStartDate && first.contractEndDate
+            ? `${first.contractStartDate} - ${first.contractEndDate}`
+            : prev.stayPeriod,
+        guestCount: first.hasExtraPerson ? '2' : '1',
+        tenantUid: '',
+      }));
+      setLineItems(buildLineItemsForTenant(first));
+      setHasSyncedInitialTenant(true);
+    }
+  }, [tenants, hasSyncedInitialTenant, selectedTenantId, metadata.tenantName]);
+
+  // Keep metadata and base rent line item in sync when tenant changes
   const handleTenantChange = (tenantId: string) => {
     setSelectedTenantId(tenantId);
+    setHasSyncedInitialTenant(true);
     if (tenantId === 'none' || tenantId === '') {
       setMetadata(prev => ({
         ...prev,
@@ -234,8 +325,10 @@ export default function DocumentGeneratorView({
         tenantPhone: '',
         accommodation: '',
         stayPeriod: '',
-        guestCount: '1'
+        guestCount: '1',
+        tenantUid: '',
       }));
+      setLineItems(buildLineItemsForTenant(null));
       return;
     }
     const tenant = tenants.find(t => t.id === tenantId);
@@ -244,34 +337,38 @@ export default function DocumentGeneratorView({
         ...prev,
         tenantName: tenant.name,
         tenantEmail: tenant.email,
-        tenantPhone: tenant.phone,
-        accommodation: `Unit ${tenant.roomNumber}, ${tenant.building}`,
-        stayPeriod: tenant.contractStartDate && tenant.contractEndDate 
-          ? `${tenant.contractStartDate} - ${tenant.contractEndDate}`
-          : prev.stayPeriod,
-        guestCount: tenant.hasExtraPerson ? '2' : '1'
+        tenantPhone: tenant.phone || '',
+        accommodation: `Unit ${tenant.roomNumber || 'Unassigned'}, ${tenant.building || 'Seven Rocks'}`,
+        stayPeriod:
+          tenant.contractStartDate && tenant.contractEndDate
+            ? `${tenant.contractStartDate} - ${tenant.contractEndDate}`
+            : '',
+        guestCount: tenant.hasExtraPerson ? '2' : '1',
+        tenantUid: '',
       }));
+      setLineItems(buildLineItemsForTenant(tenant));
     }
   };
-
-  // Line items state (staff-entered figures, NO automatic VAT calculations forced)
-  const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([
-    {
-      id: 'item-1',
-      description: 'Monthly Serviced Residence Fee',
-      amount: '1200.00',
-      vatPercent: '10%',
-      vatAmount: '120.00',
-      extraTaxes: '0.00',
-      total: '1320.00'
-    }
-  ]);
 
   // Contract Extension Form Fields
   const [extensionMonths, setExtensionMonths] = useState<number>(6);
   const [extensionNotes, setExtensionNotes] = useState<string>(
     'Lease extended under standard SEVEN ROCKS GmbH serviced residence terms. All prior deposit covenants and house rules remain in full effect.'
   );
+  const [applyExtensionToLease, setApplyExtensionToLease] = useState<boolean>(true);
+  const [isApplyingExtension, setIsApplyingExtension] = useState<boolean>(false);
+
+  // Keep stayPeriod synced when selectedTenant changes or refreshes in context
+  useEffect(() => {
+    if (!selectedTenant) return;
+    const syncedPeriod =
+      selectedTenant.contractStartDate && selectedTenant.contractEndDate
+        ? `${selectedTenant.contractStartDate} - ${selectedTenant.contractEndDate}`
+        : '';
+    setMetadata(prev => (
+      prev.stayPeriod === syncedPeriod ? prev : { ...prev, stayPeriod: syncedPeriod }
+    ));
+  }, [selectedTenant]);
 
   // Toast State
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -343,7 +440,25 @@ export default function DocumentGeneratorView({
   };
 
   const handleUpdateLineItem = (id: string, field: keyof InvoiceLineItem, val: string) => {
-    setLineItems(prev => prev.map(item => item.id === id ? { ...item, [field]: val } : item));
+    setLineItems(prev =>
+      prev.map(item => {
+        if (item.id !== id) return item;
+        const next: InvoiceLineItem = { ...item, [field]: val };
+        const amt = parseNum(field === 'amount' ? val : next.amount);
+        const pct = parseNum(field === 'vatPercent' ? val : next.vatPercent);
+        const extra = parseNum(field === 'extraTaxes' ? val : next.extraTaxes);
+
+        if (field === 'amount' || field === 'vatPercent') {
+          const calcVat = pct >= 0 ? Number(((amt * pct) / 100).toFixed(2)) : parseNum(next.vatAmount);
+          next.vatAmount = calcVat.toFixed(2);
+          next.total = (amt + calcVat + extra).toFixed(2);
+        } else if (field === 'vatAmount' || field === 'extraTaxes') {
+          const vat = parseNum(field === 'vatAmount' ? val : next.vatAmount);
+          next.total = (amt + vat + extra).toFixed(2);
+        }
+        return next;
+      })
+    );
   };
 
   // Optional convenience helper to sum row without forcing it automatically
@@ -360,18 +475,92 @@ export default function DocumentGeneratorView({
     }));
   };
 
-  // Proposed End Date for Extension
+  // Proposed End Date for Extension (uses canonical pure calendar helper)
   const calculatedExtensionEndDate = useMemo(() => {
-    if (!selectedTenant?.contractEndDate) return '2027-01-01';
-    try {
-      const parts = selectedTenant.contractEndDate.split('-');
-      const d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-      d.setMonth(d.getMonth() + Number(extensionMonths));
-      return d.toISOString().split('T')[0];
-    } catch {
-      return '2027-06-30';
-    }
+    const baseEndDate = selectedTenant?.contractEndDate || getTodayIsoDate();
+    return addLeaseMonths(baseEndDate, Number(extensionMonths));
   }, [selectedTenant, extensionMonths]);
+
+  const persistExtensionToTenant = async (): Promise<{
+    newEndDate: string;
+    previousEndDate: string;
+  } | null> => {
+    if (!selectedTenant) {
+      showToast('Select a registered resident to update their lease record.');
+      return null;
+    }
+    if (!onUpdateTenant) {
+      showToast('Lease update handler is not connected in this view.');
+      return null;
+    }
+    if (selectedTenant.status === 'Checked-Out') {
+      showToast('Cannot extend lease for a resident who is already Checked-Out.');
+      return null;
+    }
+
+    const previousEndDate = selectedTenant.contractEndDate || getTodayIsoDate();
+    const newEndDate = calculatedExtensionEndDate;
+    if (!newEndDate || newEndDate <= previousEndDate) {
+      showToast(`Proposed end date (${newEndDate}) must be after current end date (${previousEndDate}).`);
+      return null;
+    }
+
+    const totalMonths = selectedTenant.contractStartDate
+      ? calculateLeaseMonths(selectedTenant.contractStartDate, newEndDate)
+      : Number(selectedTenant.contractLengthMonths || 0) + Number(extensionMonths);
+
+    const existingHistory = Array.isArray(selectedTenant.stayHistory) ? [...selectedTenant.stayHistory] : [];
+    const nextHistory = [
+      ...existingHistory,
+      {
+        type: 'extension',
+        fromEnd: previousEndDate,
+        toEnd: newEndDate,
+        months: Number(extensionMonths),
+        roomNumber: selectedTenant.roomNumber || undefined,
+        updatedAt: new Date().toISOString(),
+        updatedBy: 'Document Generator (Addendum)',
+        notes: extensionNotes.trim() || `Extended via Document Generator (+${extensionMonths}m)`,
+      },
+    ];
+
+    const nextDepositAmount =
+      FEATURES.automaticFinancialCalculations && totalMonths >= 6
+        ? Math.max(selectedTenant.depositAmount, selectedTenant.monthlyRent * 2)
+        : selectedTenant.depositAmount;
+
+    await onUpdateTenant({
+      ...selectedTenant,
+      contractEndDate: newEndDate,
+      contractLengthMonths: totalMonths,
+      depositAmount: nextDepositAmount,
+      stayHistory: nextHistory,
+    });
+
+    if (onAddActivity) {
+      onAddActivity(
+        'tenant',
+        'Applied Contract Extension Addendum',
+        `Extended ${selectedTenant.name} (Unit ${selectedTenant.roomNumber || 'Unassigned'}) from ${previousEndDate} to ${newEndDate} (+${extensionMonths}m) via Document Generator.`
+      );
+    }
+
+    return { newEndDate, previousEndDate };
+  };
+
+  const handleApplyExtensionOnly = async () => {
+    setIsApplyingExtension(true);
+    try {
+      const result = await persistExtensionToTenant();
+      if (result) {
+        showToast(`Lease extended to ${result.newEndDate} for ${selectedTenant?.name || 'resident'}.`);
+      }
+    } catch (err: any) {
+      showToast(`Failed to apply lease extension: ${err?.message || 'Network error'}`);
+    } finally {
+      setIsApplyingExtension(false);
+    }
+  };
 
   // Direct PDF Download (Client-Side HTML-to-PDF Generation via html2pdf.js)
   const handleGenerateAndDownload = async () => {
@@ -549,6 +738,41 @@ export default function DocumentGeneratorView({
           const roomForNotes = resolvedRoom ? ` | Room: ${resolvedRoom}` : '';
           const buildingForNotes = resolvedBuilding ? ` | Building: ${resolvedBuilding}` : '';
 
+          let rentComponent = 0;
+          let extraComponent = 0;
+          let addOnComponent = 0;
+          let adminFeeComponent = 0;
+          let depositComponent = 0;
+
+          for (const item of lineItems) {
+            const amt = parseNum(item.amount);
+            const desc = (item.description || '').toLowerCase();
+            if (desc.includes('extra person') || desc.includes('co-occupant') || desc.includes('surcharge')) {
+              extraComponent += amt;
+            } else if (desc.includes('admin') || desc.includes('setup fee')) {
+              adminFeeComponent += amt;
+            } else if (desc.includes('deposit') || desc.includes('escrow')) {
+              depositComponent += amt;
+            } else if (desc.includes('add-on') || desc.includes('addon') || desc.includes('fitness') || desc.includes('wellness') || desc.includes('laundry') || desc.includes('kit') || desc.includes('housekeeping')) {
+              addOnComponent += amt;
+            } else {
+              rentComponent += amt;
+            }
+          }
+
+          const uniqueRates = Array.from(
+            new Set(lineItems.filter(i => parseNum(i.amount) > 0).map(i => parseNum(i.vatPercent)))
+          );
+          const derivedVatRate =
+            uniqueRates.length === 1
+              ? uniqueRates[0]
+              : totalAmount > 0 && totalVatAmount > 0
+              ? Number(((totalVatAmount / totalAmount) * 100).toFixed(1))
+              : parseNum(lineItems[0]?.vatPercent);
+
+          const reconciledTotal = Number((totalAmount + totalVatAmount + totalExtraTaxes).toFixed(2));
+          const persistedGrandTotal = invoiceGrandTotal > 0 ? invoiceGrandTotal : reconciledTotal;
+
           const created = await onCreateInvoice({
             invoiceNumber: metadata.invoiceNumber,
             isGenerated: true,
@@ -558,16 +782,16 @@ export default function DocumentGeneratorView({
             building: resolvedBuilding,
             date: metadata.invDate,
             dueDate: metadata.dueDate,
-            amount: invoiceGrandTotal,
-            totalAmount: invoiceGrandTotal,
-            rentAmount: totalAmount,
-            extraPersonSurcharge: 0,
-            addOnTotal: 0,
-            adminFee: 0,
-            depositAmount: 0,
-            subtotal: totalAmount,
-            vatRate: 0,
-            vatAmount: totalVatAmount,
+            amount: persistedGrandTotal,
+            totalAmount: persistedGrandTotal,
+            rentAmount: Number(rentComponent.toFixed(2)),
+            extraPersonSurcharge: Number(extraComponent.toFixed(2)),
+            addOnTotal: Number(addOnComponent.toFixed(2)),
+            adminFee: Number(adminFeeComponent.toFixed(2)),
+            depositAmount: Number(depositComponent.toFixed(2)),
+            subtotal: Number(totalAmount.toFixed(2)),
+            vatRate: derivedVatRate,
+            vatAmount: Number(totalVatAmount.toFixed(2)),
             status: 'Pending',
             type: 'Standard Invoice',
             description: lineItems.map(i => i.description).filter(Boolean).join('; ') || 'Serviced Residence Fee',
@@ -589,7 +813,17 @@ export default function DocumentGeneratorView({
       }
 
       // Log Activity
-      if (onAddActivity) {
+      let extensionSyncResult: { newEndDate: string; previousEndDate: string } | null = null;
+      let extensionSyncError: string | null = null;
+      if (docType === 'extension' && applyExtensionToLease && selectedTenant && onUpdateTenant) {
+        try {
+          extensionSyncResult = await persistExtensionToTenant();
+        } catch (extErr: any) {
+          extensionSyncError = extErr?.message || 'Database update failed';
+        }
+      }
+
+      if (onAddActivity && !extensionSyncResult) {
         const targetResident = metadata.tenantName.trim() || selectedTenant?.name || 'Manual Resident';
         onAddActivity(
           'billing',
@@ -598,11 +832,15 @@ export default function DocumentGeneratorView({
         );
       }
 
-      showToast(
-        docType === 'invoice'
-          ? `Invoice #${metadata.invoiceNumber} generated & downloaded! Review and click "Send to Tenant" when ready.`
-          : `Contract Extension document downloaded directly as PDF!`
-      );
+      if (docType === 'invoice') {
+        showToast(`Invoice #${metadata.invoiceNumber} generated & downloaded! Review and click "Send to Tenant" when ready.`);
+      } else if (extensionSyncError) {
+        showToast(`Addendum PDF downloaded, but updating resident lease failed: ${extensionSyncError}`);
+      } else if (extensionSyncResult) {
+        showToast(`Addendum PDF downloaded & lease updated to ${extensionSyncResult.newEndDate}!`);
+      } else {
+        showToast('Contract Extension document downloaded directly as PDF!');
+      }
     } catch (err: any) {
       console.error('PDF generation error:', err);
       showToast(`Failed to generate PDF: ${err.message || 'Unknown error'}`);
@@ -635,13 +873,6 @@ export default function DocumentGeneratorView({
           const sentDate = new Date().toISOString().split('T')[0];
           setLastGeneratedInvoice(prev => prev ? { ...prev, sent: true, sentAt: sentDate } : null);
           showToast(`Invoice #${lastGeneratedInvoice.invoiceNumber} successfully dispatched to ${emailToSend}!`);
-          if (onAddActivity) {
-            onAddActivity(
-              'billing',
-              'Sent Invoice to Tenant',
-              `Staff dispatched Invoice #${lastGeneratedInvoice.invoiceNumber} to ${lastGeneratedInvoice.tenantName} (${emailToSend}).`
-            );
-          }
         } else {
           showToast(`Failed to send invoice: ${res.error || 'Unknown error'}`);
         }
@@ -656,13 +887,6 @@ export default function DocumentGeneratorView({
           const sentDate = data.sentToTenantAt || new Date().toISOString().split('T')[0];
           setLastGeneratedInvoice(prev => prev ? { ...prev, sent: true, sentAt: sentDate } : null);
           showToast(`Invoice #${lastGeneratedInvoice.invoiceNumber} successfully dispatched to ${emailToSend}!`);
-          if (onAddActivity) {
-            onAddActivity(
-              'billing',
-              'Sent Invoice to Tenant',
-              `Staff dispatched Invoice #${lastGeneratedInvoice.invoiceNumber} to ${lastGeneratedInvoice.tenantName} (${emailToSend}).`
-            );
-          }
         } else {
           showToast(`Failed to send invoice: ${data.error || 'Unknown error'}`);
         }
@@ -905,6 +1129,13 @@ export default function DocumentGeneratorView({
           <div className="flex items-center space-x-2.5">
             <FileSpreadsheet className="h-6 w-6 text-emerald-300" />
             <h2 className="text-xl font-bold font-serif tracking-tight !text-white">Seven Rocks Document Generator</h2>
+            <HelpTooltip
+              title="Document Generator Guide"
+              description="Generate official PDF-ready invoices (Finance/Super Admin) or Contract Extension Addendums synced directly to resident records."
+              docId="staff-documents"
+              context="staff"
+              variant="onDark"
+            />
           </div>
           <p className="text-xs text-[#E5E0D8]/80 font-medium">
             Staff tool to generate official invoices and lease addendums with approved company details and staff-entered figures.
@@ -977,6 +1208,12 @@ export default function DocumentGeneratorView({
                 : 'Seven Rocks Contract Extension Addendum (Standard)'}
             </span>
           </div>
+          <HelpTooltip
+            title="Approved Standard Templates"
+            description="Official Invoice Generator requires Finance or Super Admin permissions. Contract Extension Addendums update lease end dates and stay history when saved."
+            docId="staff-documents"
+            context="staff"
+          />
         </div>
       </div>
 
@@ -1070,8 +1307,11 @@ export default function DocumentGeneratorView({
                   <input
                     type="text"
                     value={metadata.invoiceNumber}
-                    onChange={(e) => setMetadata({ ...metadata, invoiceNumber: e.target.value })}
-                    placeholder="e.g. SR202610002"
+                    onChange={(e) => {
+                      setHasCustomizedInvNum(true);
+                      setMetadata({ ...metadata, invoiceNumber: e.target.value });
+                    }}
+                    placeholder="e.g. SR202610001"
                     className={`w-full bg-brand-surface border rounded-xl p-2.5 font-mono text-xs font-bold text-brand-dark focus:outline-none ${
                       isDuplicateInvoice 
                         ? 'border-rose-500 bg-rose-50/50 text-rose-900 focus:ring-1 focus:ring-rose-500' 
@@ -1181,25 +1421,25 @@ export default function DocumentGeneratorView({
                 </div>
 
                 <div className="space-y-1 text-xs">
-                  <label className="block font-bold text-brand-stone">Tenant Tax ID (UID-Nr.:)</label>
+                  <label className="block font-bold text-brand-stone">Tenant Tax ID (Optional UID-Nr.:)</label>
                   <input
                     type="text"
                     value={metadata.tenantUid}
                     onChange={(e) => setMetadata({ ...metadata, tenantUid: e.target.value })}
-                    placeholder="e.g. ATU83198969"
+                    placeholder="Optional customer UID (e.g. ATU...)"
                     className="w-full bg-brand-surface border border-brand-border rounded-xl p-2 text-xs font-medium text-brand-dark focus:outline-none"
                   />
                 </div>
 
-                {/* 3. LINE ITEMS (STAFF ENTERED FIGURES - NO AUTOMATIC VAT) */}
+                {/* 3. LINE ITEMS (AUTO-RECALCULATED TOTALS WITH MANUAL OVERRIDE) */}
                 <div className="space-y-3 pt-3 border-t border-brand-border">
                   <div className="flex items-center justify-between">
                     <div>
                       <h4 className="font-bold text-brand-dark text-sm font-serif">
-                        3. Table Line Items (Staff-Entered)
+                        3. Table Line Items
                       </h4>
                       <p className="text-[10px] text-brand-stone">
-                        All figures are staff-entered per the approved template. No automatic VAT rate formulas are applied to totals.
+                        Changing Amount or VAT% automatically updates VAT Amount and row Total; totals can also be adjusted directly.
                       </p>
                     </div>
                     <button
@@ -1530,7 +1770,7 @@ export default function DocumentGeneratorView({
                             type="text"
                             value={companyDetails.phone}
                             onChange={(e) => handleUpdateCompanyDetail('phone', e.target.value)}
-                            placeholder="+31650258304"
+                            placeholder="+43 1 ..."
                             className="w-full bg-white border border-brand-border rounded-lg p-1.5 text-xs text-slate-800 focus:outline-none"
                           />
                         </div>
@@ -1641,13 +1881,36 @@ export default function DocumentGeneratorView({
                 <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs space-y-1 text-emerald-900 font-medium">
                   <div className="flex justify-between">
                     <span>Current Lease End Date:</span>
-                    <strong className="font-mono">{selectedTenant?.contractEndDate}</strong>
+                    <strong className="font-mono">{selectedTenant?.contractEndDate || getTodayIsoDate()}</strong>
                   </div>
                   <div className="flex justify-between border-t border-emerald-200/80 pt-1">
                     <span>Amended Terminus Date:</span>
                     <strong className="font-mono text-emerald-900">{calculatedExtensionEndDate}</strong>
                   </div>
                 </div>
+
+                {selectedTenant && selectedTenant.status !== 'Checked-Out' && onUpdateTenant ? (
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-brand-surface border border-brand-border text-xs cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={applyExtensionToLease}
+                      onChange={(e) => setApplyExtensionToLease(e.target.checked)}
+                      className="mt-0.5 rounded border-brand-border text-brand-primary focus:ring-brand-primary cursor-pointer"
+                    />
+                    <span className="leading-snug text-brand-dark font-medium">
+                      <strong className="block">Sync extension to resident lease record</strong>
+                      <span className="text-[11px] text-brand-stone">
+                        Updates checkout date to <span className="font-mono">{calculatedExtensionEndDate}</span> and logs stay history when downloading PDF.
+                      </span>
+                    </span>
+                  </label>
+                ) : (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
+                    {selectedTenant?.status === 'Checked-Out'
+                      ? 'This resident is Checked-Out; addendum generation is preview/PDF only and will not reopen the lease.'
+                      : 'Select a registered resident above to persist this extension directly to their lease record.'}
+                  </p>
+                )}
 
                 <div className="space-y-1 text-xs">
                   <label className="block font-bold text-brand-stone">Addendum Clauses / Covenants</label>
@@ -1696,6 +1959,22 @@ export default function DocumentGeneratorView({
                 <Printer className="h-3.5 w-3.5 text-brand-stone" />
                 <span>Open System Print Dialog</span>
               </button>
+
+              {docType === 'extension' && selectedTenant && selectedTenant.status !== 'Checked-Out' && onUpdateTenant && (
+                <button
+                  type="button"
+                  disabled={isApplyingExtension || isGeneratingPdf}
+                  onClick={handleApplyExtensionOnly}
+                  className="w-full py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>
+                    {isApplyingExtension
+                      ? 'Saving Extension to Lease...'
+                      : `Apply +${extensionMonths}m Extension to Lease Only`}
+                  </span>
+                </button>
+              )}
 
               {/* Send to Tenant Option (Admin explicitly decides when to send) */}
               {docType === 'invoice' && (
@@ -1835,7 +2114,7 @@ export default function DocumentGeneratorView({
                       <p>{companyDetails.addressLine1}</p>
                       <p>{companyDetails.addressCity}</p>
                       <p><span className="font-semibold text-slate-700">E:</span> {companyDetails.email}</p>
-                      <p><span className="font-semibold text-slate-700">T:</span> {companyDetails.phone}</p>
+                      <p><span className="font-semibold text-slate-700">T:</span> {!companyDetails.phone || companyDetails.phone.includes('TO BE INSERTED') ? '—' : companyDetails.phone}</p>
                       <p><span className="font-semibold text-slate-700">UID-Nr.:</span> {companyDetails.uidNr}</p>
                     </div>
 
@@ -2038,7 +2317,7 @@ export default function DocumentGeneratorView({
                     </div>
                     <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
                       {companyDetails.fullAddress} &bull; UID: {companyDetails.uidNr}<br />
-                      {companyDetails.email} &bull; Tel: {companyDetails.phone}
+                      {companyDetails.email} &bull; Tel: {!companyDetails.phone || companyDetails.phone.includes('TO BE INSERTED') ? '—' : companyDetails.phone}
                     </p>
                   </div>
 
@@ -2087,7 +2366,7 @@ export default function DocumentGeneratorView({
                       </tr>
                       <tr>
                         <td className="p-2.5 bg-slate-50 font-bold text-slate-600">Original End Date:</td>
-                        <td className="p-2.5 font-mono text-slate-800">{selectedTenant?.contractEndDate}</td>
+                        <td className="p-2.5 font-mono text-slate-800">{selectedTenant?.contractEndDate || getTodayIsoDate()}</td>
                       </tr>
                       <tr>
                         <td className="p-2.5 bg-slate-50 font-bold text-slate-600">Amended Lease Terminus:</td>

@@ -30,18 +30,28 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         roomNumber: tenants.roomNumber,
         serviceId: addOnRequests.serviceId,
         serviceName: addOnServices.name,
+        category: addOnServices.category,
         priceValue: addOnServices.price,
-        priceDetails: addOnServices.description,
+        priceLabel: addOnServices.priceLabel,
         status: addOnRequests.status,
         paymentStatus: addOnRequests.paymentStatus,
         requestDate: addOnRequests.createdAt,
+        recurring: addOnRequests.recurring,
       })
       .from(addOnRequests)
       .leftJoin(tenants, eq(addOnRequests.tenantId, tenants.id))
       .leftJoin(addOnServices, eq(addOnRequests.serviceId, addOnServices.id))
       .where(eq(addOnRequests.id, id));
 
-    return NextResponse.json(data[0]);
+    const row = data[0];
+    if (!row) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    const numPrice = Number(row.priceValue) || 0;
+    return NextResponse.json({
+      ...row,
+      category: row.category || 'Other',
+      priceValue: numPrice,
+      priceDetails: row.priceLabel || (numPrice > 0 ? `€${numPrice}` : 'Price TBC'),
+    });
   } catch (error) {
     console.error('Error updating add-on request:', error);
     return NextResponse.json({ error: 'Failed to update' }, { status: 500 });

@@ -1,4 +1,5 @@
 import { useState, FormEvent, useEffect } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
 import { formatId } from '../lib/formatId';
 import { 
@@ -25,9 +26,36 @@ import { AuditGridSkeleton } from './Skeleton';
 interface NotificationsViewProps {
   notifications: Notification[];
   tenants: Tenant[];
-  onAddNotification: (notification: Notification) => void;
+  onAddNotification: (notification: Notification) => Promise<any> | any;
   onAddActivity: (type: 'tenant' | 'billing' | 'addon' | 'ticket' | 'notification', action: string, details: string) => void;
 }
+
+const BROADCAST_TEMPLATES: { id: string; label: string; title: string; message: string }[] = [
+  {
+    id: 'maintenance_water',
+    label: 'Scheduled Maintenance / Hot Water',
+    title: 'Scheduled Utility & Hot Water Inspection',
+    message: 'Dear Resident,\n\nPlease be informed of a scheduled technical inspection in Seven Rocks. Hot water or heating pressure may experience brief interruptions between 09:00 and 12:00.\n\nThank you for your understanding.\nSeven Rocks Operations Team',
+  },
+  {
+    id: 'house_rules',
+    label: 'Quiet Hours & Common Area Reminder',
+    title: 'Residence Etiquette & Quiet Hours Reminder',
+    message: 'Dear Resident,\n\nKindly remember to observe Vienna residence quiet hours (Ruhezeiten) between 22:00 and 07:00 and keep shared common areas clean for all neighbors.\n\nWarm regards,\nSeven Rocks Management',
+  },
+  {
+    id: 'package_delivery',
+    label: 'Parcel / Reception Desk Notice',
+    title: 'Package / Document Ready for Collection',
+    message: 'Dear Resident,\n\nA delivery or official correspondence has arrived at reception for you. Please pick it up during desk hours or contact us to arrange handover.\n\nBest regards,\nSeven Rocks Team',
+  },
+  {
+    id: 'invoice_reminder',
+    label: 'Payment & Invoice Reminder',
+    title: 'Reminder: Upcoming or Open Invoice Statement',
+    message: 'Dear Resident,\n\nThis is a friendly reminder regarding your open statement available in the Resident Portal Billing & Ledger tab. Please reach out if you need desk settlement assistance.\n\nKind regards,\nSeven Rocks Billing Desk',
+  },
+];
 
 export default function NotificationsView({ 
   notifications, 
@@ -45,6 +73,9 @@ export default function NotificationsView({
   const [selectedTenantIds, setSelectedTenantIds] = useState<string[]>([]);
   const [tenantSearchTerm, setTenantSearchTerm] = useState('');
   const [showDispatchToast, setShowDispatchToast] = useState(false);
+  const [dispatchNoticeMsg, setDispatchNoticeMsg] = useState('Notification saved and dispatched to resident recipients.');
+  const [dispatchNoticeWarning, setDispatchNoticeWarning] = useState(false);
+  const [isDispatching, setIsDispatching] = useState(false);
   const [activeViewTab, setActiveViewTab] = useState<'broadcast' | 'storage_audit'>('broadcast');
   const [storageAuditData, setStorageAuditData] = useState<any>(null);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -68,7 +99,7 @@ export default function NotificationsView({
     return n.targetAudience === historyFilter;
   });
 
-  const handleSendNotification = (e: FormEvent) => {
+  const handleSendNotification = async (e: FormEvent) => {
     e.preventDefault();
 
     if (!title.trim() || !message.trim()) {
@@ -84,7 +115,7 @@ export default function NotificationsView({
       targetLabel = `Building: ${targetBuilding}`;
     } else if (targetAudience === 'Specific Tenant') {
       const tenant = tenants.find(t => t.id === targetTenantId);
-      targetValue = tenant ? tenant.name : targetTenantId;
+      targetValue = tenant ? tenant.id : targetTenantId;
       targetLabel = `Tenant: ${tenant ? tenant.name : targetTenantId}`;
     } else if (targetAudience === 'Bulk Tenants') {
       if (selectedTenantIds.length === 0) {
@@ -96,7 +127,6 @@ export default function NotificationsView({
       targetLabel = `Bulk: ${selectedTenantIds.length} Residents (${selectedNames})`;
     }
 
-    // Determine delivered/read count simulation based on target
     let deliveredCount = tenants.length;
     if (targetAudience === 'Specific Building') {
       deliveredCount = tenants.filter(t => t.building === targetBuilding).length;
@@ -107,32 +137,48 @@ export default function NotificationsView({
     }
 
     const newNotification: Notification = {
-      id: `NTF-${Math.floor(100 + Math.random() * 900)}`,
-      title,
-      message,
+      id: '',
+      title: title.trim(),
+      message: message.trim(),
       targetAudience,
       targetValue: targetValue || undefined,
       sentAt: new Date().toISOString(),
-      readCount: 0, // initially 0
+      readCount: 0,
       deliveredCount
     };
 
-    onAddNotification(newNotification);
-    onAddActivity(
-      'notification',
-      'Sent Push Notification',
-      `Title: "${title}" target audience set to [${targetLabel}].`
-    );
+    setIsDispatching(true);
+    try {
+      const result: any = await onAddNotification(newNotification);
+      if (result && result.success === false) {
+        showToast(result.error || 'Failed to save or dispatch notification.', 'error');
+        return;
+      }
 
-    // Show success toast
-    setShowDispatchToast(true);
-    setTimeout(() => setShowDispatchToast(false), 3500);
+      onAddActivity(
+        'notification',
+        'Sent Push Notification',
+        `Title: "${title.trim()}" target audience set to [${targetLabel}].`
+      );
 
-    // Reset inputs
-    setTitle('');
-    setMessage('');
-    setSelectedTenantIds([]);
-    setTenantSearchTerm('');
+      if (result?.emailDispatchError) {
+        setDispatchNoticeWarning(true);
+        setDispatchNoticeMsg(`Logged in broadcast history, but email failed: ${result.emailDispatchError}`);
+      } else {
+        setDispatchNoticeWarning(false);
+        setDispatchNoticeMsg('Email dispatched to resident inbox(es) and broadcast history logged.');
+      }
+
+      setShowDispatchToast(true);
+      setTimeout(() => setShowDispatchToast(false), 4500);
+
+      setTitle('');
+      setMessage('');
+      setSelectedTenantIds([]);
+      setTenantSearchTerm('');
+    } finally {
+      setIsDispatching(false);
+    }
   };
 
   return (
@@ -141,13 +187,19 @@ export default function NotificationsView({
 
       {/* Toast Notification */}
       {showDispatchToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#FAF9F6] border border-brand-stone/60 text-brand-dark rounded-2xl p-4 shadow-2xl flex items-center space-x-3.5 max-w-sm animate-scale-up">
+        <div className={`fixed bottom-6 right-6 z-50 rounded-2xl p-4 shadow-2xl flex items-center space-x-3.5 max-w-sm animate-scale-up border ${
+          dispatchNoticeWarning
+            ? 'bg-amber-50 border-amber-300 text-amber-950'
+            : 'bg-[#FAF9F6] border-brand-stone/60 text-brand-dark'
+        }`}>
           <div className="h-9 w-9 bg-brand-bg border border-brand-stone/30 text-brand-primary rounded-xl flex items-center justify-center shrink-0">
             <CheckCircle2 className="h-5 w-5 text-brand-primary" />
           </div>
           <div>
-            <h5 className="text-xs font-bold font-serif text-natural-dark-olive">Notification Dispatched</h5>
-            <p className="text-[11px] text-brand-secondary font-medium">Google Workspace email dispatched via info@sevenrocksvienna.com. Metadata delivery logged.</p>
+            <h5 className="text-xs font-bold font-serif text-natural-dark-olive">
+              {dispatchNoticeWarning ? 'Saved with Email Warning' : 'Notification Dispatched'}
+            </h5>
+            <p className="text-[11px] text-brand-secondary font-medium">{dispatchNoticeMsg}</p>
           </div>
         </div>
       )}
@@ -176,6 +228,12 @@ export default function NotificationsView({
           <HardDrive className="h-4 w-4" />
           <span>Cloud Storage &amp; Email Audit</span>
         </button>
+        <HelpTooltip
+          title="Notifications & Cloud Storage Audit"
+          description="Send targeted email + portal alerts to residents, or inspect Neon Postgres database size, record counts, and email delivery audit metrics."
+          docId="staff-notifications"
+          context="staff"
+        />
       </div>
 
       {activeViewTab === 'storage_audit' ? (
@@ -345,7 +403,15 @@ export default function NotificationsView({
                 <BellRing className="h-5 w-5" />
               </div>
               <div>
-                <h4 className="font-bold text-brand-dark text-sm font-serif">Compose Email Broadcast</h4>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-bold text-brand-dark text-sm font-serif">Compose Email Broadcast</h4>
+                  <HelpTooltip
+                    title="Target Audience & Preset Templates"
+                    description="Broadcast to All Tenants, a Specific Building, an Individual, or a Bulk Selection. Preset templates speed up planned maintenance or policy notices."
+                    docId="staff-notifications"
+                    context="staff"
+                  />
+                </div>
                 <p className="text-[10px] text-brand-stone font-medium">Dispatches official email to resident inboxes via Google Workspace</p>
               </div>
             </div>
@@ -498,6 +564,27 @@ export default function NotificationsView({
                 </div>
               )}
 
+              {/* Quick Broadcast Template */}
+              <div className="space-y-1.5">
+                <label className="block font-bold text-brand-stone">Quick Message Template (Optional)</label>
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const tpl = BROADCAST_TEMPLATES.find(t => t.id === e.target.value);
+                    if (tpl) {
+                      setTitle(tpl.title);
+                      setMessage(tpl.message);
+                    }
+                  }}
+                  className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-medium text-brand-dark focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                >
+                  <option value="">-- Choose a preset template --</option>
+                  {BROADCAST_TEMPLATES.map(t => (
+                    <option key={t.id} value={t.id}>{t.label}</option>
+                  ))}
+                </select>
+              </div>
+
               {/* Title Input */}
               <div className="space-y-1.5">
                 <label className="block font-bold text-brand-stone">2. Notification Title</label>
@@ -526,10 +613,11 @@ export default function NotificationsView({
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-xl transition-all flex items-center justify-center space-x-2 cursor-pointer shadow-brand"
+                disabled={isDispatching}
+                className="w-full py-2.5 bg-brand-primary hover:bg-[#4E4E37] text-white font-bold rounded-xl transition-all flex items-center justify-center space-x-2 cursor-pointer shadow-brand disabled:opacity-50"
               >
                 <Mail className="h-3.5 w-3.5" />
-                <span>Dispatch Google Workspace Email</span>
+                <span>{isDispatching ? 'Dispatching...' : 'Dispatch Notification & Email'}</span>
               </button>
 
             </form>
@@ -622,16 +710,15 @@ export default function NotificationsView({
                         )}
                       </div>
 
-                      {/* Receipt Simulators */}
+                      {/* Delivery Telemetry */}
                       <div className="flex items-center space-x-4">
                         <span className="flex items-center gap-1 font-semibold text-brand-primary">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Delivered: {n.deliveredCount}</span>
+                          <span>Targets: {n.deliveredCount}</span>
                         </span>
                         <span className="flex items-center gap-1 font-semibold text-brand-secondary">
                           <Eye className="h-3.5 w-3.5" />
-                          {/* Simulate some reads if readCount is 0, let's say it updates over time */}
-                          <span>Read: {n.readCount === 0 ? Math.min(n.deliveredCount, Math.floor(n.deliveredCount * 0.75)) : n.readCount}</span>
+                          <span>Reads: {n.readCount || 0}</span>
                         </span>
                         <span className="font-mono bg-brand-bg text-brand-secondary border border-brand-border px-1.5 py-0.5 rounded text-[9px] font-bold">
                           {formatId(n.id)}

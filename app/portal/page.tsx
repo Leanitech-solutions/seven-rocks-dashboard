@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import ResidentPortal from '../../components/ResidentPortal';
 import { ResidentPortalSkeleton } from '../../components/Skeleton';
@@ -18,17 +18,30 @@ export default function PortalPage() {
   const [extensionRequests, setExtensionRequests] = useState<ContractExtensionRequest[]>([]);
   const [catalogItems, setCatalogItems] = useState<AddOnService[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
+  const [portalSettings, setPortalSettings] = useState<any>({
+    lockSingleUseTermsTo6Months: true,
+    requiresNotice24To48Hours: true,
+    enforceGdprAnonymization: true,
+    enableTwoFactorAuthLock: false,
+    pricingTiers: {
+      extraPersonSurcharge: 100,
+      oneTimeAdminFee: 90,
+      housekeepingMonthly: 140,
+      housekeepingBiWeekly: 120,
+      housekeepingSingle: 40,
+    },
+  });
 
   const loadData = useCallback(async () => {
     try {
       // 1. Verify session
-      const meRes = await fetch('/api/me');
+      const meRes = await fetch('/api/me', { cache: 'no-store' });
       if (!meRes.ok) { router.push('/'); return; }
       const meData = await meRes.json();
       if (!meData.authenticated) { router.push('/'); return; }
 
       // 2. Load tenant profile
-      const profileRes = await fetch('/api/me/tenant');
+      const profileRes = await fetch('/api/me/tenant', { cache: 'no-store' });
       if (profileRes.ok) {
         const profileData = await profileRes.json();
         if (profileData.tenant) {
@@ -59,12 +72,13 @@ export default function PortalPage() {
             checkInImages: [],
             checkOutImages: [],
             inventoryItems: [],
+            stayHistory: [],
           });
         }
       }
 
       // 3. Load all tenant-specific data
-      const dataRes = await fetch('/api/me/data');
+      const dataRes = await fetch('/api/me/data', { cache: 'no-store' });
       if (dataRes.ok) {
         const d = await dataRes.json();
         setAddOnRequests(d.addOnRequests || []);
@@ -74,6 +88,7 @@ export default function PortalPage() {
         setNotifications(d.notifications || []);
         setExtensionRequests(d.extensionRequests || []);
         setCatalogItems(d.catalogItems || []);
+        if (d.settings) setPortalSettings(d.settings);
       }
 
       // 4. Load public policies
@@ -89,7 +104,40 @@ export default function PortalPage() {
     }
   }, [router]);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  const lastRefreshRef = useRef<number>(0);
+
+  const triggerRevalidate = useCallback((minGapMs = 3000) => {
+    const now = Date.now();
+    if (now - lastRefreshRef.current < minGapMs) return;
+    lastRefreshRef.current = now;
+    void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    lastRefreshRef.current = Date.now();
+    void loadData();
+
+    const onFocus = () => triggerRevalidate(3000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerRevalidate(3000);
+      }
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        triggerRevalidate(25000);
+      }
+    }, 30000);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(pollTimer);
+    };
+  }, [loadData, triggerRevalidate]);
 
   const handleLogout = async () => {
     try { await fetch('/api/logout', { method: 'POST' }); } catch {}
@@ -133,16 +181,35 @@ export default function PortalPage() {
           tenantId: newHkp.tenantId,
           date: newHkp.scheduleDate,
           frequency: newHkp.frequency,
+          timeSlot: newHkp.timeSlot || null,
+          cleaningType: newHkp.cleaningType || null,
           priceValue: newHkp.priceValue,
           specialInstructions: newHkp.notes || '',
           status: 'Pending',
+          generateRecurringCount: (newHkp as any).generateRecurringCount || undefined,
         }),
       });
-      if (res.ok) {
-        const saved = await res.json();
-        setHousekeepings(prev => [{ ...newHkp, id: saved.id }, ...prev]);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Failed to schedule housekeeping' };
       }
-    } catch (err) { console.error('Failed to submit housekeeping:', err); }
+      const rows = Array.isArray(data) ? data : [data];
+      const createdItems = rows.filter(Boolean).map((saved: any) => ({
+        ...newHkp,
+        id: saved.id,
+        scheduleDate: saved.date || newHkp.scheduleDate,
+        frequency: saved.frequency === 'Bi-Weekly' ? 'Bi-Monthly' : (saved.frequency || newHkp.frequency),
+        timeSlot: saved.timeSlot || newHkp.timeSlot,
+        cleaningType: saved.cleaningType || newHkp.cleaningType,
+        parentRequestId: saved.parentRequestId || undefined,
+        status: saved.status || 'Pending',
+      }));
+      setHousekeepings(prev => [...createdItems, ...prev]);
+      return { success: true, items: createdItems };
+    } catch (err) {
+      console.error('Failed to submit housekeeping:', err);
+      return { success: false, error: 'Network error submitting housekeeping' };
+    }
   };
 
   const handleDeleteHousekeeping = async (id: string) => {
@@ -161,6 +228,7 @@ export default function PortalPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tenantId: newTck.tenantId,
+          category: newTck.category || 'Other',
           subject: newTck.subject,
           description: newTck.description,
           priority: newTck.priority,
@@ -169,9 +237,15 @@ export default function PortalPage() {
       });
       if (res.ok) {
         const saved = await res.json();
-        setTickets(prev => [{ ...newTck, id: saved.id }, ...prev]);
+        setTickets(prev => [{ ...newTck, id: saved.id, category: saved.category || newTck.category || 'Other' }, ...prev]);
+        return { success: true };
       }
-    } catch (err) { console.error('Failed to submit ticket:', err); }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, error: errData.error || 'Failed to submit ticket' };
+    } catch (err) {
+      console.error('Failed to submit ticket:', err);
+      return { success: false, error: 'Network error submitting ticket' };
+    }
   };
 
   const handlePayInvoice = async (invoiceId: string, paymentMethod: string, status: string = 'Desk Payment Requested') => {
@@ -201,11 +275,20 @@ export default function PortalPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newReq),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const saved = await res.json();
-        setExtensionRequests(prev => [saved, ...prev]);
+        const formattedReq: ContractExtensionRequest = {
+          ...data,
+          requestDate: data.requestDate ? new Date(data.requestDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
+        };
+        setExtensionRequests(prev => [formattedReq, ...prev]);
+        return { success: true, request: formattedReq };
       }
-    } catch (err) { console.error('Failed to submit extension:', err); }
+      return { success: false, error: data.error || 'Failed to submit extension request' };
+    } catch (err) {
+      console.error('Failed to submit extension:', err);
+      return { success: false, error: 'Network error submitting extension request' };
+    }
   };
 
   if (isLoading) {
@@ -223,19 +306,7 @@ export default function PortalPage() {
       tickets={tickets}
       invoices={invoices}
       notifications={notifications}
-      settings={{
-        lockSingleUseTermsTo6Months: true,
-        requiresNotice24To48Hours: true,
-        enforceGdprAnonymization: true,
-        enableTwoFactorAuthLock: false,
-        pricingTiers: {
-          extraPersonSurcharge: 85,
-          oneTimeAdminFee: 90,
-          housekeepingMonthly: 140,
-          housekeepingBiWeekly: 120,
-          housekeepingSingle: 40,
-        },
-      }}
+      settings={portalSettings}
       onLogout={handleLogout}
       onAddAddOnRequest={handleAddAddOnRequest}
       onDeleteAddOnRequest={handleDeleteAddOnRequest}

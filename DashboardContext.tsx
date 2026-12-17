@@ -1,7 +1,9 @@
 "use client";
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Tenant, SupportTicket, AddOnRequest, HousekeepingRequest, Invoice, Notification, ActivityLog, PolicyFAQ, AppSettings, AddOnService, ContractExtensionRequest, StaffTask } from './types';
-import { sanitizeTenantPii, PII_WIPED_LABEL } from './lib/pii';
+import { sanitizeTenantPii, stripTenantSecrets, PII_WIPED_LABEL } from './lib/pii';
+import { extractDocumentFileName } from './lib/formatId';
+import { getTodayIsoDate } from './lib/dates';
 
 const DashboardContext = createContext<any>(null);
 
@@ -26,14 +28,17 @@ function mapTenant(t: any): Tenant {
     idDocumentUrl: t.idDocumentUrl || t.id_document_url || '',
     idUploadedAt: t.idUploadedAt || t.id_uploaded_at || undefined,
     idVerificationStatus: (t.idVerificationStatus || t.id_verification_status || 'pending') as any,
+    idRejectionReason: t.idRejectionReason || t.id_rejection_reason || undefined,
     idDocumentVerified: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified' || t.id_verification_status === 'reviewed' || t.id_verification_status === 'verified' || t.idDocumentVerified === true,
     piiReviewed: t.idVerificationStatus === 'reviewed' || t.idVerificationStatus === 'verified' || t.piiReviewed === true,
     piiReviewedAt: t.piiReviewedAt || t.pii_reviewed_at || undefined,
     piiWipedAt: t.piiWipedAt || t.pii_wiped_at || undefined,
     isPiiWiped: t.idDocumentUrl === PII_WIPED_LABEL || t.isPiiWiped === true,
     createdAt: t.createdAt || t.created_at || undefined,
-    contractFileName: (t.contractFileName || (typeof (t.contractUrl || t.contract_url) === 'string' && (t.contractUrl || t.contract_url).includes('/') ? (t.contractUrl || t.contract_url).split('/').pop()?.replace(/^\d+-/, '') : (t.contractUrl || t.contract_url)) || '').replace(/^\d+-/, ''),
+    contractFileName: extractDocumentFileName(t.contractFileName || t.contractUrl || t.contract_url) || undefined,
     contractUrl: t.contractUrl || t.contract_url || '',
+    contractVerificationStatus: t.contractVerificationStatus || t.contract_verification_status || ((t.contractRejectionReason || t.contract_rejection_reason) ? 'rejected' : (t.contractVerified ?? t.contract_verified) ? 'verified' : 'pending'),
+    contractRejectionReason: t.contractRejectionReason || t.contract_rejection_reason || undefined,
     contractVerified: t.contractVerified ?? t.contract_verified ?? false,
     additionalDocs: Array.isArray(t.additionalDocs) ? t.additionalDocs : Array.isArray(t.additional_docs) ? t.additional_docs : [],
     hasExtraPerson: t.hasExtraPerson ?? false,
@@ -51,10 +56,10 @@ function mapTenant(t: any): Tenant {
     checkInImages: Array.isArray(t.checkInImages) ? t.checkInImages : Array.isArray(t.check_in_images) ? t.check_in_images : [],
     checkOutImages: Array.isArray(t.checkOutImages) ? t.checkOutImages : Array.isArray(t.check_out_images) ? t.check_out_images : [],
     inventoryItems: Array.isArray(t.inventoryItems) ? t.inventoryItems : Array.isArray(t.inventory_items) ? t.inventory_items : [],
+    stayHistory: Array.isArray(t.stayHistory) ? t.stayHistory : Array.isArray(t.stay_history) ? t.stay_history : [],
     checkedOutAt: t.checkedOutAt || t.checked_out_at || undefined,
     dataRetentionDays: t.dataRetentionDays || t.data_retention_days || 30,
     scheduledDataPurgeDate: t.scheduledDataPurgeDate || t.scheduled_data_purge_date || undefined,
-    retentionPreferenceToken: t.retentionPreferenceToken || t.retention_preference_token || undefined,
     dataPurgedAt: t.dataPurgedAt || t.data_purged_at || undefined,
   };
 
@@ -111,8 +116,8 @@ function mapInvoice(i: any, tenantLookup: Record<string, any>): Invoice {
   }
 
   if (!resolvedTenantName && isGenerated) {
-    resolvedTenantName = 'Max Mustermann';
-    resolvedRoomNumber = resolvedRoomNumber || '618';
+    resolvedTenantName = 'Walk-In / Unassigned';
+    resolvedRoomNumber = resolvedRoomNumber || 'Unassigned';
     resolvedBuilding = resolvedBuilding || 'Seven Rocks';
   }
 
@@ -151,6 +156,30 @@ function mapInvoice(i: any, tenantLookup: Record<string, any>): Invoice {
   };
 }
 
+function mapHousekeeping(h: any, tenantLookup: Record<string, any> = {}): HousekeepingRequest {
+  const rawFreq = h.frequency || 'Single Use';
+  const normalizedFreq: HousekeepingRequest['frequency'] =
+    rawFreq === 'Bi-Weekly' ? 'Bi-Monthly' : rawFreq;
+  return {
+    id: h.id,
+    tenantId: h.tenantId,
+    tenantName: h.tenantName || tenantLookup[h.tenantId]?.fullName || 'Resident',
+    roomNumber: h.roomNumber || tenantLookup[h.tenantId]?.roomNumber || 'Unknown',
+    building: h.building || tenantLookup[h.tenantId]?.propertyLocation || 'Seven Rocks',
+    scheduleDate: h.date || h.scheduleDate || '',
+    requestedAt: h.createdAt ? new Date(h.createdAt).toISOString().split('T')[0] : (h.date || h.scheduleDate || ''),
+    frequency: normalizedFreq,
+    timeSlot: h.timeSlot || h.time_slot || undefined,
+    cleaningType: h.cleaningType || h.cleaning_type || undefined,
+    parentRequestId: h.parentRequestId || h.parent_request_id || undefined,
+    priceValue: Number(h.priceValue) || (normalizedFreq === 'Monthly' ? 140 : normalizedFreq === 'Bi-Monthly' ? 120 : 40),
+    status: h.status || 'Scheduled',
+    notes: h.specialInstructions || h.notes || '',
+    assignedToId: h.assignedToId || undefined,
+    assignedToName: h.assignedToName || undefined,
+  };
+}
+
 export const DEFAULT_SETTINGS = {
   lockSingleUseTermsTo6Months: true,
   requiresNotice24To48Hours: true,
@@ -160,7 +189,7 @@ export const DEFAULT_SETTINGS = {
     extraPersonSurcharge: 100,
     oneTimeAdminFee: 90,
     housekeepingMonthly: 140,
-    housekeepingBiWeekly: 80,
+    housekeepingBiWeekly: 120,
     housekeepingSingle: 40,
   }
 };
@@ -227,7 +256,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             status: m.status,
             priority: m.priority,
             createdAt: m.createdAt ? new Date(m.createdAt).toISOString().split('T')[0] : '',
-            category: 'Maintenance',
+            category: (m.category as any) || 'Other',
             assignedToId: m.assignedToId || undefined,
             assignedToName: m.assignedToName || undefined,
           })));
@@ -235,21 +264,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
 
         if (hRes.ok) {
           const hData = await hRes.json();
-          setHousekeepings(hData.map((h: any) => ({
-            id: h.id,
-            tenantId: h.tenantId,
-            tenantName: tenantLookup[h.tenantId]?.fullName || 'Resident',
-            roomNumber: tenantLookup[h.tenantId]?.roomNumber || 'Unknown',
-            building: tenantLookup[h.tenantId]?.propertyLocation || 'Seven Rocks',
-            scheduleDate: h.date,
-            requestedAt: h.createdAt ? new Date(h.createdAt).toISOString().split('T')[0] : h.date,
-            frequency: h.frequency || 'Single Use',
-            priceValue: Number(h.priceValue) || 40,
-            status: h.status,
-            notes: h.specialInstructions,
-            assignedToId: h.assignedToId || undefined,
-            assignedToName: h.assignedToName || undefined,
-          })));
+          setHousekeepings(hData.map((h: any) => mapHousekeeping(h, tenantLookup)));
         }
 
         if (iRes.ok) {
@@ -265,12 +280,13 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             desc: c.description || '',
             price: c.priceLabel || `€${c.price}`,
             priceVal: Number(c.price) || 0,
-            type: c.type,
+            type: c.type || (Array.isArray(c.options) && c.options.length > 1 ? 'Subscription' : 'One-Time'),
             category: (c.category as any) || 'other',
             iconName: (c.iconName as any) || 'Sparkles',
             badge: c.badge || undefined,
             options: Array.isArray(c.options) ? c.options : [],
             recurring: c.recurring || undefined,
+            isActive: c.isActive !== undefined ? Boolean(c.isActive) : true,
           })));
         }
         if (reqRes && reqRes.ok) {
@@ -282,9 +298,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
             tenantName: r.tenantName || tenantLookup[r.tenantId]?.fullName || 'Resident',
             roomNumber: r.roomNumber || tenantLookup[r.tenantId]?.roomNumber || 'Unknown',
             building: tenantLookup[r.tenantId]?.propertyLocation || 'Seven Rocks',
-            category: 'Other' as const,
+            category: (r.category as any) || 'Other',
             serviceName: r.serviceName || 'Unknown Service',
-            priceDetails: r.priceDetails || '',
+            priceDetails: r.priceDetails || (Number(r.priceValue) > 0 ? `€${r.priceValue}` : 'Price TBC'),
             priceValue: Number(r.priceValue) || 0,
             requestDate: r.requestDate ? new Date(r.requestDate).toISOString().split('T')[0] : '',
             status: r.status || 'Pending',
@@ -304,17 +320,47 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
 
         if (pRes.ok) {
           const pData = await pRes.json();
-          setPolicies(pData);
+          setPolicies(
+            Array.isArray(pData)
+              ? pData.map((p: any) => ({ ...p, audience: p.audience || 'resident' }))
+              : []
+          );
         }
 
         if (sRes.ok) {
           const sData = await sRes.json();
-          setSettings(sData.id ? sData : DEFAULT_SETTINGS);
+          setSettings(
+            sData.id
+              ? {
+                  ...DEFAULT_SETTINGS,
+                  ...sData,
+                  enforceGdprAnonymization: true,
+                  pricingTiers: {
+                    ...DEFAULT_SETTINGS.pricingTiers,
+                    ...(sData.pricingTiers || {}),
+                  },
+                }
+              : DEFAULT_SETTINGS
+          );
         }
 
         if (eRes.ok) {
           const eData = await eRes.json();
-          setExtensionRequests(eData);
+          setExtensionRequests(
+            Array.isArray(eData)
+              ? eData.map((e: any) => ({
+                  ...e,
+                  tenantName: e.tenantName || tenantLookup[e.tenantId]?.fullName || 'Resident',
+                  roomNumber: e.roomNumber || tenantLookup[e.tenantId]?.roomNumber || 'Unassigned',
+                  building: e.building || tenantLookup[e.tenantId]?.propertyLocation || 'Seven Rocks',
+                  requestDate: e.requestDate
+                    ? new Date(e.requestDate).toISOString().split('T')[0]
+                    : e.createdAt
+                    ? new Date(e.createdAt).toISOString().split('T')[0]
+                    : '',
+                }))
+              : []
+          );
         }
 
         if (stRes && stRes.ok) {
@@ -389,15 +435,17 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         roomNumber: updated.roomNumber,
         propertyType: updated.propertyType,
         propertyLocation: 'Seven Rocks',
-        leaseStart: updated.contractStartDate,
-        leaseEnd: updated.contractEndDate,
+        leaseStart: updated.contractStartDate || null,
+        leaseEnd: updated.contractEndDate || null,
         rentAmount: updated.monthlyRent,
         depositAmount: updated.depositAmount,
         depositStatus: updated.depositStatus,
         idDocumentUrl: updated.idDocumentUrl,
+        idRejectionReason: updated.idRejectionReason ?? null,
         ...(updated.idUploadedAt ? { idUploadedAt: updated.idUploadedAt } : {}),
-        contractUrl: updated.contractUrl || updated.contractFileName || null,
+        contractUrl: updated.contractUrl || null,
         contractVerified: updated.contractVerified,
+        contractRejectionReason: updated.contractRejectionReason ?? null,
         additionalDocs: updated.additionalDocs || [],
         hasExtraPerson: updated.hasExtraPerson,
         contractLengthMonths: updated.contractLengthMonths,
@@ -407,10 +455,10 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         checkInImages: updated.checkInImages || [],
         checkOutImages: updated.checkOutImages || [],
         inventoryItems: updated.inventoryItems || [],
+        stayHistory: updated.stayHistory || [],
         checkedOutAt: updated.checkedOutAt,
         dataRetentionDays: updated.dataRetentionDays,
         scheduledDataPurgeDate: updated.scheduledDataPurgeDate,
-        retentionPreferenceToken: updated.retentionPreferenceToken,
         dataPurgedAt: updated.dataPurgedAt,
         status:
           updated.status === 'Checked-In' ? 'active'
@@ -431,7 +479,19 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) {
+        const rawText = await res.text().catch(() => '');
+        let errMessage = `Failed to update tenant (${res.status})`;
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            errMessage = parsed?.error || parsed?.message || rawText;
+          } catch {
+            errMessage = rawText;
+          }
+        }
+        throw new Error(errMessage);
+      }
 
       const savedDbRow = await res.json();
       const mappedSaved = mapTenant(savedDbRow);
@@ -439,9 +499,12 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.error('Failed to update tenant:', err);
       fetch('/api/tenants')
-        .then(r => r.json())
-        .then(data => setTenants(data.map(mapTenant)))
+        .then(r => (r.ok ? r.json() : Promise.reject(new Error('Refresh failed'))))
+        .then(data => {
+          if (Array.isArray(data)) setTenants(data.map(mapTenant));
+        })
         .catch(() => {});
+      throw err instanceof Error ? err : new Error('Failed to update tenant');
     }
   }, []);
 
@@ -586,15 +649,35 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({
           tenantId: newHkp.tenantId,
           date: newHkp.scheduleDate,
+          frequency: newHkp.frequency || 'Single Use',
+          timeSlot: newHkp.timeSlot || null,
+          cleaningType: newHkp.cleaningType || null,
+          priceValue: newHkp.priceValue,
           specialInstructions: newHkp.notes || '',
           status: newHkp.status || 'Scheduled',
+          assignedToId: newHkp.assignedToId || null,
+          assignedToName: newHkp.assignedToName || null,
+          generateRecurringCount: (newHkp as any).generateRecurringCount || undefined,
         }),
       });
-      if (res.ok) {
-        setHousekeepings(prev => [newHkp, ...prev]);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Failed to schedule housekeeping' };
       }
+      const rows = Array.isArray(data) ? data : [data];
+      const mappedRows = rows.filter(Boolean).map((row: any) =>
+        mapHousekeeping({
+          ...row,
+          tenantName: row.tenantName || newHkp.tenantName,
+          roomNumber: row.roomNumber || newHkp.roomNumber,
+          building: row.building || newHkp.building,
+        })
+      );
+      setHousekeepings(prev => [...mappedRows, ...prev]);
+      return { success: true, items: mappedRows };
     } catch (err) {
       console.error('Failed to save housekeeping request:', err);
+      return { success: false, error: 'Network error while scheduling housekeeping' };
     }
   }, []);
 
@@ -631,6 +714,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tenantId: newTck.tenantId,
+          category: newTck.category || 'Other',
           subject: newTck.subject,
           description: newTck.description,
           priority: newTck.priority,
@@ -640,10 +724,21 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         }),
       });
       if (res.ok) {
-        setTickets(prev => [newTck, ...prev]);
+        const saved = await res.json().catch(() => null);
+        const mappedTicket: SupportTicket = {
+          ...newTck,
+          id: saved?.id || newTck.id,
+          category: (saved?.category || newTck.category || 'Other') as any,
+          createdAt: saved?.createdAt ? new Date(saved.createdAt).toISOString().split('T')[0] : newTck.createdAt,
+        };
+        setTickets(prev => [mappedTicket, ...prev]);
+        return { success: true, ticket: mappedTicket };
       }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, error: errData.error || 'Failed to submit support ticket' };
     } catch (err) {
       console.error('Failed to save maintenance ticket:', err);
+      return { success: false, error: 'Failed to save maintenance ticket' };
     }
   }, []);
 
@@ -759,7 +854,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const handleUpdateInvoiceStatus = useCallback(async (invoiceId: string, status: 'Paid' | 'Pending' | 'Overdue' | 'Desk Payment Requested', paymentMethod?: string, paymentChannel?: 'Online' | 'Desk', notes?: string) => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getTodayIsoDate();
     try {
       const res = await fetch(`/api/invoices/${invoiceId}`, {
         method: 'PUT',
@@ -777,10 +872,10 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setInvoices(prev => prev.map(inv => (inv.id === invoiceId || inv.notes?.includes(invoiceId)) ? {
           ...inv,
           status,
-          paymentMethod: updatedInvoice?.paymentMethod || paymentMethod || inv.paymentMethod,
+          paymentMethod: status === 'Pending' ? undefined : (updatedInvoice?.paymentMethod ?? paymentMethod ?? inv.paymentMethod),
           paymentDate: status === 'Paid' ? (updatedInvoice?.paymentDate || today) : undefined,
-          paymentChannel: updatedInvoice?.paymentChannel || paymentChannel || inv.paymentChannel,
-          notes: updatedInvoice?.notes || (notes !== undefined ? notes : inv.notes),
+          paymentChannel: status === 'Pending' ? undefined : (updatedInvoice?.paymentChannel ?? paymentChannel ?? inv.paymentChannel),
+          notes: updatedInvoice?.notes ?? (notes !== undefined ? notes : inv.notes),
         } : inv));
       }
     } catch (err) {
@@ -795,14 +890,128 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newReq)
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const created = await res.json();
-        setExtensionRequests(prev => [created, ...prev]);
+        const mappedCreated = {
+          ...data,
+          requestDate: data.requestDate ? new Date(data.requestDate).toISOString().split('T')[0] : getTodayIsoDate(),
+        };
+        setExtensionRequests(prev => [mappedCreated, ...prev]);
+        return { success: true, request: mappedCreated };
       }
+      return { success: false, error: data.error || 'Failed to create extension request' };
     } catch (err) {
       console.error('Failed to create extension request:', err);
+      return { success: false, error: 'Network error while submitting extension request' };
     }
   }, []);
+
+  const refreshActivities = useCallback(async () => {
+    try {
+      const res = await fetch('/api/activities');
+      if (res.ok) {
+        const aData = await res.json();
+        if (Array.isArray(aData)) {
+          setActivityLogs(aData);
+        }
+      }
+    } catch {
+      // Ignore background activity refresh failures
+    }
+  }, []);
+
+  const handleApproveExtensionRequest = useCallback(async (
+    id: string,
+    options?: { customEndDate?: string; durationMonths?: number; reviewNotes?: string; updateDepositIfApplicable?: boolean }
+  ) => {
+    try {
+      const res = await fetch(`/api/extensions/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Approved', ...(options || {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Failed to approve extension request' };
+      }
+      if (data.request) {
+        const formattedReq = {
+          ...data.request,
+          requestDate: data.request.requestDate ? new Date(data.request.requestDate).toISOString().split('T')[0] : '',
+        };
+        const supersededSet = new Set<string>(
+          Array.isArray(data.supersededRequestIds) ? data.supersededRequestIds : []
+        );
+        const reviewedAtIso = formattedReq.reviewedAt || new Date().toISOString();
+        setExtensionRequests(prev =>
+          prev.map(r => {
+            if (r.id === id) return formattedReq;
+            if (supersededSet.has(r.id)) {
+              return {
+                ...r,
+                status: 'Rejected' as const,
+                reviewedBy: formattedReq.reviewedBy,
+                reviewedAt: reviewedAtIso,
+                reviewNotes: 'Superseded by approved extension request',
+              };
+            }
+            return r;
+          })
+        );
+      }
+      if (data.tenant) {
+        const mappedTenant = mapTenant(data.tenant);
+        setTenants(prev => prev.map(t => (t.id === mappedTenant.id ? mappedTenant : t)));
+      }
+      refreshActivities();
+      setTickets(prev =>
+        prev.map(t =>
+          t.tenantId === data.request?.tenantId &&
+          (t.category === 'Lease/Extension' || t.subject.startsWith('Stay Extension Request'))
+            ? { ...t, status: 'Resolved' }
+            : t
+        )
+      );
+      return { success: true, ...data };
+    } catch (err) {
+      console.error('Failed to approve extension request:', err);
+      return { success: false, error: 'Network error approving extension request' };
+    }
+  }, []);
+
+  const handleRejectExtensionRequest = useCallback(async (id: string, reviewNotes?: string) => {
+    try {
+      const res = await fetch(`/api/extensions/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Rejected', reviewNotes }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Failed to reject extension request' };
+      }
+      if (data.request) {
+        const formattedReq = {
+          ...data.request,
+          requestDate: data.request.requestDate ? new Date(data.request.requestDate).toISOString().split('T')[0] : '',
+        };
+        setExtensionRequests(prev => prev.map(r => (r.id === id ? formattedReq : r)));
+      }
+      setTickets(prev =>
+        prev.map(t =>
+          t.tenantId === data.request?.tenantId &&
+          (t.category === 'Lease/Extension' || t.subject.startsWith('Stay Extension Request'))
+            ? { ...t, status: 'Resolved' as const }
+            : t
+        )
+      );
+      refreshActivities();
+      return { success: true, ...data };
+    } catch (err) {
+      console.error('Failed to reject extension request:', err);
+      return { success: false, error: 'Network error rejecting extension request' };
+    }
+  }, [refreshActivities]);
 
   const handleAddActivity = useCallback(async (
     type: ActivityLog['type'],
@@ -811,7 +1020,6 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   ) => {
     const payload = {
       type,
-      user: 'Admin (m.mahesh)',
       action,
       details,
     };
@@ -840,12 +1048,13 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           description: newItem.desc,
           price: String(newItem.priceVal),
           priceLabel: newItem.price,
-          type: newItem.options?.length > 1 ? 'Subscription' : 'One-Time',
+          type: newItem.type || (newItem.options?.length > 1 ? 'Subscription' : 'One-Time'),
           category: newItem.category,
           iconName: newItem.iconName,
           badge: newItem.badge || null,
           options: newItem.options || [],
           recurring: newItem.recurring || null,
+          isActive: newItem.isActive !== undefined ? newItem.isActive : true,
         }),
       });
       if (res.ok) {
@@ -856,11 +1065,13 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           desc: saved.description || '',
           price: saved.priceLabel || `€${saved.price}`,
           priceVal: Number(saved.price) || 0,
+          type: saved.type || (Array.isArray(saved.options) && saved.options.length > 1 ? 'Subscription' : 'One-Time'),
           category: saved.category || 'other',
           iconName: saved.iconName || 'Sparkles',
           badge: saved.badge || undefined,
           options: Array.isArray(saved.options) ? saved.options : [],
           recurring: saved.recurring || undefined,
+          isActive: saved.isActive !== undefined ? Boolean(saved.isActive) : true,
         };
         setCatalogItems(prev => [mapped, ...prev]);
       }
@@ -879,12 +1090,13 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           description: updatedItem.desc,
           price: String(updatedItem.priceVal),
           priceLabel: updatedItem.price,
-          type: updatedItem.options?.length > 1 ? 'Subscription' : 'One-Time',
+          type: updatedItem.type || (updatedItem.options?.length > 1 ? 'Subscription' : 'One-Time'),
           category: updatedItem.category,
           iconName: updatedItem.iconName,
           badge: updatedItem.badge || null,
           options: updatedItem.options || [],
           recurring: updatedItem.recurring !== undefined ? updatedItem.recurring : null,
+          isActive: updatedItem.isActive !== undefined ? updatedItem.isActive : true,
         }),
       });
       if (res.ok) {
@@ -895,11 +1107,13 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
           desc: saved.description || '',
           price: saved.priceLabel || `€${saved.price}`,
           priceVal: Number(saved.price) || 0,
+          type: saved.type || (Array.isArray(saved.options) && saved.options.length > 1 ? 'Subscription' : 'One-Time'),
           category: saved.category || 'other',
           iconName: saved.iconName || 'Sparkles',
           badge: saved.badge || undefined,
           options: Array.isArray(saved.options) ? saved.options : [],
           recurring: saved.recurring || undefined,
+          isActive: saved.isActive !== undefined ? Boolean(saved.isActive) : true,
         };
         setCatalogItems(prev => prev.map(i => i.id === updatedItem.id ? mapped : i));
       }
@@ -919,17 +1133,55 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
 
   const handleAddNotification = useCallback(async (notification: Notification) => {
     try {
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const { id, readCount: _ignoredRead, ...rest } = notification as any;
+      const payload = uuidRegex.test(String(id || '')) ? { id, ...rest } : rest;
+
       const res = await fetch('/api/notifications', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(notification)
+        body: JSON.stringify(payload),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const created = await res.json();
+        const created = data.notification || data;
         setNotifications(prev => [created, ...prev]);
+        return {
+          success: true,
+          notification: created,
+          emailDispatchError: data.emailDispatchError || null,
+        };
       }
+      return { success: false, error: data.error || 'Failed to save notification' };
     } catch (err) {
       console.error('Failed to send notification:', err);
+      return { success: false, error: 'Network error sending notification' };
+    }
+  }, []);
+
+  const handleUpdateSettings = useCallback(async (nextSettings: AppSettings) => {
+    try {
+      const payload = {
+        lockSingleUseTermsTo6Months: Boolean(nextSettings.lockSingleUseTermsTo6Months),
+        requiresNotice24To48Hours: Boolean(nextSettings.requiresNotice24To48Hours),
+        enforceGdprAnonymization: true,
+        enableTwoFactorAuthLock: Boolean(nextSettings.enableTwoFactorAuthLock),
+        pricingTiers: nextSettings.pricingTiers,
+      };
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Failed to save settings' };
+      }
+      setSettings(prev => ({ ...prev, ...data, enforceGdprAnonymization: true }));
+      return { success: true, settings: data };
+    } catch (err) {
+      console.error('Failed to save settings:', err);
+      return { success: false, error: 'Network error saving settings' };
     }
   }, []);
 
@@ -972,6 +1224,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     onPayInvoice: handlePayInvoice,
     onUpdateInvoiceStatus: handleUpdateInvoiceStatus,
     onAddExtensionRequest: handleAddExtensionRequest,
+    onApproveExtensionRequest: handleApproveExtensionRequest,
+    onRejectExtensionRequest: handleRejectExtensionRequest,
+    onUpdateSettings: handleUpdateSettings,
     onCreatePolicy: async (policy: Omit<PolicyFAQ, 'id'>) => {
       try {
         const res = await fetch('/api/policies', {

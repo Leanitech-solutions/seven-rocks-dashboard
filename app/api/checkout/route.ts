@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { sendPostCheckoutRetentionEmail } from '../../../lib/email';
 import { requireRoles } from '../../../lib/apiAuth';
 import { getAppBaseUrl } from '../../../lib/appUrl';
+import { stripTenantSecrets } from '../../../lib/pii';
 
 const isUUID = (str: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
@@ -126,19 +127,19 @@ export async function POST(req: Request) {
       emailResult = { success: false, error: err.message };
     }
 
+    // Strip credential hashes & secret single-use tokens from response
     return NextResponse.json({
       success: true,
       message: `Tenant ${existingTenant.fullName} successfully checked out. Data retention scheduled for 30 days (${purgeDate30Str}) with up to 90-day TTL.`,
-      tenant: updatedTenant,
+      tenant: stripTenantSecrets(updatedTenant),
       retention: {
         checkoutDate: actualCheckoutStr,
         dataRetentionDays: 30,
         purgeDate30: purgeDate30Str,
         purgeDate90: purgeDate90Str,
-        retentionUrl,
       },
       emailSent: emailResult.success,
-      emailError: emailResult.error || undefined,
+      emailError: emailResult.success ? undefined : 'Post-checkout notification email could not be delivered.',
     });
   } catch (error: any) {
     console.error('Checkout processing error:', error);

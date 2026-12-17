@@ -1,6 +1,11 @@
 import { useState, FormEvent, useEffect } from 'react';
+import HelpTooltip from './HelpTooltip';
 import { useToast } from '../lib/useToast';
-import { formatId } from '../lib/formatId';
+import {
+  formatId,
+  getDefaultMonthlyRentForPropertyType,
+  resolveInvoiceDisplayNumber,
+} from '../lib/formatId';
 import { 
   Receipt, 
   Coins, 
@@ -41,19 +46,7 @@ import { SevenRocksLogo } from './SevenRocksLogo';
 import { OFFICIAL_COMPANY_DETAILS } from './DocumentGeneratorView';
 
 export function getInvoiceDisplayNumber(inv: Invoice): string {
-  if (inv.invoiceNumber) return inv.invoiceNumber;
-  if (inv.notes) {
-    const invMatch = inv.notes.match(/Invoice No:\s*([^\s|;]+)/i);
-    if (invMatch) return invMatch[1].trim();
-  }
-  if (inv.description) {
-    const descMatch = inv.description.match(/Invoice\s+(SR\w+|INV-\w+)/i);
-    if (descMatch) return descMatch[1].trim();
-  }
-  if (inv.id && (inv.id.startsWith('SR') || inv.id.startsWith('INV-') || inv.id.startsWith('RNT-'))) {
-    return inv.id;
-  }
-  return formatId(inv.id);
+  return resolveInvoiceDisplayNumber(inv);
 }
 
 export function isGeneratedInvoice(inv: Invoice): boolean {
@@ -143,7 +136,9 @@ export default function BillingView({
   const [showAddInvoiceModal, setShowAddInvoiceModal] = useState(false);
   const [formTenantId, setFormTenantId] = useState(tenants[0]?.id || 'none');
   const [formAddonTotal, setFormAddonTotal] = useState(0);
-  const [formRentAmount, setFormRentAmount] = useState(1200);
+  const [formRentAmount, setFormRentAmount] = useState(() =>
+    tenants[0] ? (tenants[0].monthlyRent ?? getDefaultMonthlyRentForPropertyType(tenants[0].propertyType)) : 1200
+  );
   const [formDepositAmount, setFormDepositAmount] = useState(0);
   const [formAdminFee, setFormAdminFee] = useState(0);
   const [formVatAmount, setFormVatAmount] = useState(0);
@@ -157,10 +152,23 @@ export default function BillingView({
     return d.toISOString().split('T')[0];
   });
 
+  // Sync manual modal tenant/rent defaults whenever tenants load or modal opens
+  const openManualInvoiceModal = () => {
+    const targetTenant = tenants.find(t => t.id === formTenantId) || tenants[0] || null;
+    if (targetTenant && formTenantId !== 'none') {
+      setFormTenantId(targetTenant.id);
+      setFormRentAmount(targetTenant.monthlyRent ?? getDefaultMonthlyRentForPropertyType(targetTenant.propertyType));
+    }
+    const year = new Date().getFullYear();
+    setManualCustomInvoiceNo(`SR${year}${Math.floor(10000 + Math.random() * 90000)}`);
+    setShowAddInvoiceModal(true);
+  };
+
   // Third-party Invoice upload form states
   const [showUploadInvoiceModal, setShowUploadInvoiceModal] = useState(false);
   const [uploadInvoiceNumber, setUploadInvoiceNumber] = useState('');
   const [uploadPrice, setUploadPrice] = useState('');
+  const [uploadVatRate, setUploadVatRate] = useState<number>(10);
   const [uploadTenantId, setUploadTenantId] = useState(tenants[0]?.id || '');
   const [uploadedFileName, setUploadedFileName] = useState('');
 
@@ -232,24 +240,24 @@ export default function BillingView({
       daysStr = `is due in ${daysLeft} days (Due: ${invoice.dueDate})`;
     }
 
+    const displayInv = getInvoiceDisplayNumber(invoice);
     const title = `⚠️ Monthly Rent Payment Reminder`;
-    const message = `Dear ${invoice.tenantName}, this is a friendly reminder that your monthly invoice ${invoice.id} for €${(invoice.totalAmount ?? 0).toFixed(2)} ${daysStr}. Please settle your balance in the Billing tab as soon as possible.`;
+    const message = `Dear ${invoice.tenantName}, this is a friendly reminder that your monthly invoice ${displayInv} for €${(invoice.totalAmount ?? 0).toFixed(2)} ${daysStr}. Please settle your balance in the Billing tab as soon as possible.`;
 
     onAddNotification({
-      id: `NTF-${Math.floor(1000 + Math.random() * 9000)}`,
       title,
       message,
       targetAudience: 'Specific Tenant',
-      targetValue: invoice.tenantName, // matches targetValue === tenant.name in ResidentPortal.tsx
+      targetValue: invoice.tenantName,
       sentAt: new Date().toISOString().split('T')[0],
       readCount: 0,
       deliveredCount: 1
-    });
+    } as Notification);
 
     onAddActivity(
       'notification',
       'Sent Invoice Reminder',
-      `Sent automated payment reminder notification to ${invoice.tenantName} for Invoice ${invoice.id} (${daysStr}).`
+      `Sent automated payment reminder notification to ${invoice.tenantName} for Invoice ${displayInv} (${daysStr}).`
     );
 
     showToast(`Notification reminder sent successfully to ${invoice.tenantName}!`);
@@ -276,21 +284,21 @@ export default function BillingView({
         daysStr = `is due in ${daysLeft} days (Due: ${inv.dueDate})`;
       }
 
+      const displayInv = getInvoiceDisplayNumber(inv);
       onAddNotification?.({
-        id: `NTF-${Math.floor(1000 + Math.random() * 9000)}`,
         title: `⚠️ Monthly Rent Payment Reminder`,
-        message: `Dear ${inv.tenantName}, this is a friendly reminder that your monthly invoice ${inv.id} for €${(inv.totalAmount ?? 0).toFixed(2)} ${daysStr}. Please settle your balance in the Billing tab as soon as possible.`,
+        message: `Dear ${inv.tenantName}, this is a friendly reminder that your monthly invoice ${displayInv} for €${(inv.totalAmount ?? 0).toFixed(2)} ${daysStr}. Please settle your balance in the Billing tab as soon as possible.`,
         targetAudience: 'Specific Tenant',
         targetValue: inv.tenantName,
         sentAt: new Date().toISOString().split('T')[0],
         readCount: 0,
         deliveredCount: 1
-      });
+      } as Notification);
 
       onAddActivity(
         'notification',
         'Sent Invoice Reminder (Bulk)',
-        `Sent automated payment reminder notification to ${inv.tenantName} for Invoice ${inv.id} (${daysStr}).`
+        `Sent automated payment reminder notification to ${inv.tenantName} for Invoice ${displayInv} (${daysStr}).`
       );
     });
 
@@ -368,25 +376,20 @@ export default function BillingView({
   const totalOutstanding = pendingInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0) + 
                             overdueInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
 
-  // Handle manual checkout/pay logging
+  // Handle manual checkout/pay logging (server PUT /api/invoices/[id] records the audit entry)
   const handleRecordPayment = (id: string, method: string, channel: 'Online' | 'Desk', notes?: string) => {
     onUpdateInvoiceStatus(id, 'Paid', method, channel, notes);
-    
-    const invoiceObj = invoices.find(inv => inv.id === id);
-    if (invoiceObj) {
-      onAddActivity(
-        'billing',
-        'Logged Manual Payment',
-        `Invoice ${id} marked as PAID. Channel: ${channel}. Method: ${method}.${notes ? ` Notes: ${notes}.` : ''} Total collected: €${(invoiceObj.totalAmount ?? 0).toFixed(2)}.`
-      );
-    }
   };
 
-  // Filter Desk Settlement Logs (All Paid Invoices processed at Desk or via Reception)
-  const deskSettledInvoices = invoices.filter(inv => inv.status === 'Paid');
+  // Filter Desk Settlement Logs (Paid invoices settled via Desk / Reception, excluding Online gateway transactions)
+  const deskSettledInvoices = invoices.filter(
+    inv => inv.status === 'Paid' && inv.paymentChannel !== 'Online' && !inv.paymentMethod?.toLowerCase().includes('online')
+  );
   const filteredDeskLogs = deskSettledInvoices.filter(inv => {
     const searchLower = deskSearchTerm.toLowerCase();
-    const matchesSearch = inv.id.toLowerCase().includes(searchLower) ||
+    const displayNo = getInvoiceDisplayNumber(inv).toLowerCase();
+    const matchesSearch = displayNo.includes(searchLower) ||
+                          inv.id.toLowerCase().includes(searchLower) ||
                           inv.tenantName.toLowerCase().includes(searchLower) ||
                           inv.roomNumber.toLowerCase().includes(searchLower) ||
                           (inv.paymentMethod && inv.paymentMethod.toLowerCase().includes(searchLower)) ||
@@ -399,39 +402,6 @@ export default function BillingView({
     if (deskFilterMethod === 'Bank Transfer') return inv.paymentMethod?.toLowerCase().includes('bank') || inv.paymentMethod?.toLowerCase().includes('wire') || inv.paymentMethod?.toLowerCase().includes('transfer');
     return true;
   });
-
-  const handleExportDeskLog = () => {
-    if (deskSettledInvoices.length === 0) {
-      showToast('No desk settlement logs available to export.', 'info');
-      return;
-    }
-    const headers = ["Invoice ID", "Resident Name", "Suite/Room", "Building", "Amount (€)", "Payment Method", "Channel", "Settlement Date", "Notes / Reference"];
-    const rows = deskSettledInvoices.map(inv => [
-      inv.id,
-      `"${inv.tenantName}"`,
-      `"${inv.roomNumber}"`,
-      `"${inv.building || 'Main Facility'}"`,
-      inv.totalAmount.toFixed(2),
-      `"${inv.paymentMethod || 'Desk Terminal'}"`,
-      `"${inv.paymentChannel || 'Desk'}"`,
-      inv.paymentDate || inv.date,
-      `"${inv.notes || ''}"`
-    ]);
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(e => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Desk_Settlement_Log_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    onAddActivity(
-      'billing',
-      'Exported Desk Settlement Log',
-      `Staff exported ${deskSettledInvoices.length} physical desk payment logs to CSV.`
-    );
-  };
 
   const openDeskSettlementModal = (invoiceId?: string, defaultNotes?: string) => {
     setSettlementInvoiceId(invoiceId || '');
@@ -592,7 +562,7 @@ export default function BillingView({
     const resolvedTenantName = isManual ? (manualTenantName.trim() || 'Manual Entry Resident') : tenant!.name;
     const resolvedRoom = isManual ? (manualRoomNumber.trim() || 'Unassigned') : tenant!.roomNumber;
     const resolvedBuilding = isManual ? (manualBuilding.trim() || 'Seven Rocks') : tenant!.building;
-    const extraSurcharge = (!isManual && tenant?.hasExtraPerson) ? 85.00 : 0;
+    const extraSurcharge = (!isManual && tenant?.hasExtraPerson) ? 100.00 : 0;
     
     const subtotal = formRentAmount + extraSurcharge + Number(formAddonTotal) + Number(formDepositAmount) + Number(formAdminFee);
     const vatAmount = Number(formVatAmount) || 0;
@@ -600,8 +570,8 @@ export default function BillingView({
     const totalAmount = subtotal + vatAmount;
 
     // Use custom invoice number if provided or generate an official SR number
-    const generatedInvNum = (isManual && manualCustomInvoiceNo.trim()) 
-      ? manualCustomInvoiceNo.trim() 
+    const generatedInvNum = manualCustomInvoiceNo.trim()
+      ? manualCustomInvoiceNo.trim()
       : `SR${new Date().getFullYear()}${Math.floor(10000 + Math.random() * 90000)}`;
 
     const newInvoice: Invoice = {
@@ -613,7 +583,7 @@ export default function BillingView({
       roomNumber: resolvedRoom,
       building: resolvedBuilding,
       date: new Date().toISOString().split('T')[0],
-      dueDate: isManual && manualDueDate ? manualDueDate : new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+      dueDate: manualDueDate || new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       rentAmount: formRentAmount,
       extraPersonSurcharge: extraSurcharge,
       addOnTotal: Number(formAddonTotal),
@@ -637,6 +607,8 @@ export default function BillingView({
 
     setShowAddInvoiceModal(false);
     setFormVatAmount(0);
+    setFormAdminFee(0);
+    setFormDepositAmount(0);
     setManualTenantName('');
     setManualRoomNumber('');
     setManualCustomInvoiceNo('');
@@ -652,21 +624,20 @@ export default function BillingView({
     const tenant = tenants.find(t => t.id === uploadTenantId);
     if (!tenant) return;
 
-    const priceVal = parseFloat(uploadPrice) || 0;
-    
-    // Subtotal and tax figures (manual / standard without auto VAT split)
-    const vatRate = 0;
-    const subtotal = priceVal;
-    const vatAmount = 0;
+    const totalVal = parseFloat(uploadPrice) || 0;
+    const vatRate = Number(uploadVatRate) || 0;
+    const subtotal = vatRate > 0 ? Number((totalVal / (1 + vatRate / 100)).toFixed(2)) : totalVal;
+    const vatAmount = Number((totalVal - subtotal).toFixed(2));
 
     const newInvoice: Invoice = {
       id: uploadInvoiceNumber.trim(),
+      invoiceNumber: uploadInvoiceNumber.trim(),
       tenantId: tenant.id,
       tenantName: tenant.name,
       roomNumber: tenant.roomNumber,
       building: tenant.building,
       date: new Date().toISOString().split('T')[0],
-      dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], // 14 days due
+      dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       rentAmount: subtotal,
       extraPersonSurcharge: 0,
       addOnTotal: 0,
@@ -675,7 +646,7 @@ export default function BillingView({
       subtotal,
       vatRate,
       vatAmount,
-      totalAmount: priceVal,
+      totalAmount: totalVal,
       status: 'Pending',
       invoiceFileName: uploadedFileName
     };
@@ -684,84 +655,17 @@ export default function BillingView({
     onAddActivity(
       'billing',
       'Uploaded Monthly Rental Invoice',
-      `Uploaded monthly rental invoice #${newInvoice.id} for ${tenant.name} - Amount: €${priceVal.toFixed(2)}. Document: ${uploadedFileName}`
+      `Uploaded monthly rental invoice #${uploadInvoiceNumber.trim()} for ${tenant.name} - Amount: €${totalVal.toFixed(2)} (${vatRate}% VAT). Document: ${uploadedFileName}`
     );
 
-    showToast(`Monthly Rental Invoice #${uploadInvoiceNumber} for €${priceVal.toFixed(2)} uploaded successfully!`);
+    showToast(`Monthly Rental Invoice #${uploadInvoiceNumber} for €${totalVal.toFixed(2)} uploaded successfully!`);
 
     // Reset fields
     setUploadInvoiceNumber('');
     setUploadPrice('');
+    setUploadVatRate(10);
     setUploadedFileName('');
     setShowUploadInvoiceModal(false);
-  };
-
-  const handleDownloadCSV = () => {
-    // CSV headers matching properties of Invoice
-    const headers = [
-      'Invoice ID',
-      'Tenant ID',
-      'Tenant Name',
-      'Suite/Room',
-      'Building',
-      'Issue Date',
-      'Due Date',
-      'Rent Amount (€)',
-      'Extra Surcharge (€)',
-      'Add-on Total (€)',
-      'Admin Fee (€)',
-      'Deposit Amount (€)',
-      'Subtotal (€)',
-      'VAT Rate (%)',
-      'VAT Amount (€)',
-      'Total Amount (€)',
-      'Status',
-      'Payment Method',
-      'Payment Channel'
-    ];
-
-    const rows = filteredInvoices.map(inv => [
-      inv.id,
-      inv.tenantId,
-      inv.tenantName,
-      inv.roomNumber,
-      inv.building,
-      inv.date,
-      inv.dueDate,
-      (inv.rentAmount ?? 0).toFixed(2),
-      (inv.extraPersonSurcharge || 0).toFixed(2),
-      (inv.addOnTotal || 0).toFixed(2),
-      (inv.adminFee || 0).toFixed(2),
-      (inv.depositAmount || 0).toFixed(2),
-      (inv.subtotal ?? 0).toFixed(2),
-      inv.vatRate ?? 0,
-      (inv.vatAmount ?? 0).toFixed(2),
-      (inv.totalAmount ?? 0).toFixed(2),
-      inv.status,
-      inv.paymentMethod || 'Unpaid',
-      inv.paymentChannel || 'N/A'
-    ]);
-
-    const csvContent = [
-      headers.join(','),
-      ...rows.map(row => row.map(val => `"${String(val).replace(/"/g, '""')}"`).join(','))
-    ].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `Seven_Rocks_Financial_Report_${filterPaymentStatus}_Invoices_${new Date().toISOString().split('T')[0]}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    onAddActivity(
-      'billing',
-      'Exported CSV Financial Report',
-      `Downloaded financial CSV export of ${filteredInvoices.length} filtered invoices (${filterPaymentStatus} filter).`
-    );
   };
 
   const handleSortClick = (column: SortColumn, isShiftKey: boolean) => {
@@ -891,7 +795,15 @@ export default function BillingView({
               <CreditCard className="h-6 w-6" />
             </div>
             <div className="space-y-0.5">
-              <p className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Seven Rocks Settlement Model</p>
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] uppercase font-bold text-brand-stone tracking-wider">Seven Rocks Settlement Model</p>
+                <HelpTooltip
+                  title="Billing & Desk Settlement"
+                  description="Manage generated or uploaded invoices, track receivables, dispatch emailed statements, and settle Cash/Card/Bank front-desk requests."
+                  docId="staff-billing"
+                  context="staff"
+                />
+              </div>
               <h4 className="text-sm font-bold text-natural-dark-olive font-serif">Manual Billing & Settlement</h4>
               <p className="text-[10px] text-brand-secondary font-medium">Standard settlement via desk POS terminal or direct monthly billing.</p>
             </div>
@@ -908,6 +820,12 @@ export default function BillingView({
           <div>
             <div className="flex items-center space-x-2">
               <h5 className="font-bold text-brand-dark text-xs font-serif">Automated Due-Date Monitor System</h5>
+              <HelpTooltip
+                title="Due-Date Monitor & Reminders"
+                description="Scans open invoices every 15 seconds for nearing or overdue dates. Use Send Reminder buttons to alert residents individually or in batch."
+                docId="staff-billing"
+                context="staff"
+              />
               <span className="text-[8px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-extrabold uppercase font-mono tracking-wider animate-pulse">
                 Background Active (15s Polling)
               </span>
@@ -1007,7 +925,7 @@ export default function BillingView({
               </button>
 
               <button 
-                onClick={() => setShowAddInvoiceModal(true)}
+                onClick={openManualInvoiceModal}
                 className="px-3 py-1.5 bg-brand-primary hover:bg-[#4E4E37] text-white border border-brand-primary rounded-lg text-xs font-bold flex items-center space-x-1 transition-colors cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -1722,7 +1640,7 @@ export default function BillingView({
                     </div>
                   )}
 
-                  {/* Move-in Fee */}
+                  {/* One-Time Admin Fee */}
                   {selectedInvoice.adminFee > 0 && (
                     <div className="flex justify-between py-2">
                       <span className="text-brand-secondary">One-time administrative fee</span>
@@ -1741,22 +1659,43 @@ export default function BillingView({
               </div>
 
               {/* Financial calculations */}
-              <div className="pt-3 border-t border-brand-border space-y-1.5 text-xs bg-brand-surface p-3 rounded-xl border border-brand-border">
-                <div className="flex justify-between">
-                  <span className="text-brand-secondary font-semibold">Subtotal</span>
-                  <span className="font-bold text-brand-dark font-mono">€{(selectedInvoice.subtotal ?? 0).toFixed(2)}</span>
-                </div>
-                {(selectedInvoice.vatAmount ?? 0) > 0 && (
-                  <div className="flex justify-between text-brand-secondary">
-                    <span>Tax / VAT {selectedInvoice.vatRate ? `(${selectedInvoice.vatRate}%)` : ''}</span>
-                    <span className="font-semibold font-mono">€{(selectedInvoice.vatAmount ?? 0).toFixed(2)}</span>
+              {(() => {
+                const componentSum = Number(
+                  (
+                    (selectedInvoice.rentAmount ?? 0) +
+                    (selectedInvoice.extraPersonSurcharge ?? 0) +
+                    (selectedInvoice.addOnTotal ?? 0) +
+                    (selectedInvoice.adminFee ?? 0) +
+                    (selectedInvoice.depositAmount ?? 0)
+                  ).toFixed(2)
+                );
+                const displaySubtotal = componentSum > 0 ? componentSum : (selectedInvoice.subtotal ?? 0);
+                const displayVat = selectedInvoice.vatAmount ?? 0;
+                const displayTotal = Number((displaySubtotal + displayVat).toFixed(2));
+                const finalTotal =
+                  Math.abs(displayTotal - (selectedInvoice.totalAmount ?? 0)) > 0.05 && componentSum > 0
+                    ? displayTotal
+                    : (selectedInvoice.totalAmount ?? displayTotal);
+
+                return (
+                  <div className="pt-3 border-t border-brand-border space-y-1.5 text-xs bg-brand-surface p-3 rounded-xl border border-brand-border">
+                    <div className="flex justify-between">
+                      <span className="text-brand-secondary font-semibold">Subtotal</span>
+                      <span className="font-bold text-brand-dark font-mono">€{displaySubtotal.toFixed(2)}</span>
+                    </div>
+                    {displayVat > 0 && (
+                      <div className="flex justify-between text-brand-secondary">
+                        <span>Tax / VAT {selectedInvoice.vatRate ? `(${selectedInvoice.vatRate}%)` : ''}</span>
+                        <span className="font-semibold font-mono">€{displayVat.toFixed(2)}</span>
+                      </div>
+                    )}
+                    <div className="pt-2 border-t border-brand-border flex justify-between font-extrabold text-brand-dark text-[13px]">
+                      <span>Total Due</span>
+                      <span className="font-mono">€{finalTotal.toFixed(2)}</span>
+                    </div>
                   </div>
-                )}
-                <div className="pt-2 border-t border-brand-border flex justify-between font-extrabold text-brand-dark text-[13px]">
-                  <span>Total Due</span>
-                  <span className="font-mono">€{(selectedInvoice.totalAmount ?? 0).toFixed(2)}</span>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Tenant Email Dispatch */}
               <div className="pt-2 border-t border-brand-border space-y-2">
@@ -1819,9 +1758,17 @@ export default function BillingView({
               {/* Front Desk Settlement Review & Confirmation */}
               {selectedInvoice.status === 'Desk Payment Requested' && (
                 <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl space-y-2.5 text-xs shadow-xs">
-                  <div className="flex items-center space-x-2 text-amber-950 font-bold">
-                    <Clock className="h-4 w-4 text-amber-700 shrink-0" />
-                    <span>Front Desk Settlement Review</span>
+                  <div className="flex items-center justify-between gap-2 text-amber-950 font-bold">
+                    <div className="flex items-center space-x-2">
+                      <Clock className="h-4 w-4 text-amber-700 shrink-0" />
+                      <span>Front Desk Settlement Review</span>
+                    </div>
+                    <HelpTooltip
+                      title="Confirming Desk Payments"
+                      description="Verify the resident paid at reception, choose Cash, Card, or Bank Transfer, and enter a receipt reference to record it in the Desk Settlement Log."
+                      docId="staff-billing"
+                      context="staff"
+                    />
                   </div>
                   <p className="text-[11px] text-amber-900 leading-relaxed">
                     Resident has requested to settle this invoice at reception. Select payment method and record paper trail reference:
@@ -1873,7 +1820,7 @@ export default function BillingView({
             </div>
           ) : (
             <div className="bg-brand-surface border-2 border-dashed border-brand-border rounded-2xl p-12 text-center text-brand-stone text-xs">
-              Select an invoice to review itemized charges, surcharge, move-in fees, and settle accounts.
+              Select an invoice to review itemized charges, surcharge, one-time admin fees, and settle accounts.
             </div>
           )}
         </div>
@@ -1883,7 +1830,7 @@ export default function BillingView({
       {/* Manual Invoice Raise Dialog */}
       {showAddInvoiceModal && (
         <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center p-4 z-50 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white rounded-2xl border border-brand-border max-w-md w-full p-6 space-y-6 shadow-2xl animate-scale-up">
+          <div className="bg-white rounded-2xl border border-brand-border max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl animate-scale-up">
             <div className="flex justify-between items-start">
               <div>
                 <h3 className="font-bold text-brand-dark text-base font-serif">Generate Special Statement</h3>
@@ -1915,7 +1862,7 @@ export default function BillingView({
                     setFormTenantId(val);
                     const t = tenants.find(item => item.id === val);
                     if (t) {
-                      setFormRentAmount(t.monthlyRent || 1200);
+                      setFormRentAmount(t.monthlyRent ?? getDefaultMonthlyRentForPropertyType(t.propertyType));
                       setManualTenantName(t.name);
                       setManualRoomNumber(t.roomNumber || '');
                       setManualBuilding(t.building || 'Seven Rocks');
@@ -1935,6 +1882,29 @@ export default function BillingView({
                 </select>
               </div>
 
+              {/* Invoice Number & Due Date (Always visible for both resident and manual invoices) */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Invoice Number</label>
+                  <input
+                    type="text"
+                    value={manualCustomInvoiceNo}
+                    onChange={(e) => setManualCustomInvoiceNo(e.target.value)}
+                    placeholder="Auto-generated if empty"
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-mono text-xs font-semibold text-brand-dark focus:ring-1 focus:ring-brand-primary focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-bold text-brand-stone">Payment Due Date</label>
+                  <input
+                    type="date"
+                    value={manualDueDate}
+                    onChange={(e) => setManualDueDate(e.target.value)}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-brand-primary focus:outline-none"
+                  />
+                </div>
+              </div>
+
               {/* Manual Resident & Premises Inputs when formTenantId is 'none' */}
               {formTenantId === 'none' && (
                 <div className="p-3 bg-amber-50/80 rounded-xl border border-amber-200 space-y-3">
@@ -1947,7 +1917,7 @@ export default function BillingView({
                       required
                       value={manualTenantName}
                       onChange={(e) => setManualTenantName(e.target.value)}
-                      placeholder="e.g. Max Mustermann / Walk-in Resident"
+                      placeholder="Full resident or company name"
                       className="w-full bg-white border border-amber-300 rounded-lg p-2 font-semibold text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
                     />
                   </div>
@@ -1959,7 +1929,7 @@ export default function BillingView({
                         type="text"
                         value={manualRoomNumber}
                         onChange={(e) => setManualRoomNumber(e.target.value)}
-                        placeholder="e.g. Suite 312"
+                        placeholder="e.g. 312"
                         className="w-full bg-white border border-amber-300 rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
                       />
                     </div>
@@ -1970,28 +1940,6 @@ export default function BillingView({
                         value={manualBuilding}
                         onChange={(e) => setManualBuilding(e.target.value)}
                         placeholder="e.g. Seven Rocks"
-                        className="w-full bg-white border border-amber-300 rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="block font-bold text-amber-900">Invoice Number (Optional)</label>
-                      <input
-                        type="text"
-                        value={manualCustomInvoiceNo}
-                        onChange={(e) => setManualCustomInvoiceNo(e.target.value)}
-                        placeholder="Auto-generated if empty"
-                        className="w-full bg-white border border-amber-300 rounded-lg p-2 font-mono text-xs font-semibold text-brand-dark focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block font-bold text-amber-900">Payment Due Date</label>
-                      <input
-                        type="date"
-                        value={manualDueDate}
-                        onChange={(e) => setManualDueDate(e.target.value)}
                         className="w-full bg-white border border-amber-300 rounded-lg p-2 font-medium text-brand-dark text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
                       />
                     </div>
@@ -2022,17 +1970,40 @@ export default function BillingView({
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block font-bold text-brand-stone">Move-in Admin Fee (€)</label>
+                  <div className="flex items-center justify-between">
+                    <label className="block font-bold text-brand-stone">One-Time Admin Fee (€)</label>
+                    <button
+                      type="button"
+                      onClick={() => setFormAdminFee(90)}
+                      className="text-[10px] font-bold text-brand-primary hover:underline cursor-pointer"
+                    >
+                      +€90
+                    </button>
+                  </div>
                   <input
                     type="number"
                     value={formAdminFee}
                     onChange={(e) => setFormAdminFee(Number(e.target.value))}
-                    placeholder="Raise €90 if move-in"
+                    placeholder="€90 if initial move-in"
                     className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold font-mono text-brand-dark focus:ring-1 focus:ring-brand-primary focus:outline-none placeholder-brand-stone/50"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="block font-bold text-brand-stone">Escrow Security Deposit (€)</label>
+                  <div className="flex items-center justify-between">
+                    <label className="block font-bold text-brand-stone">Escrow Security Deposit (€)</label>
+                    {formTenantId !== 'none' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const t = tenants.find(item => item.id === formTenantId);
+                          if (t) setFormDepositAmount(t.depositAmount || 0);
+                        }}
+                        className="text-[10px] font-bold text-brand-primary hover:underline cursor-pointer"
+                      >
+                        Pre-fill
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="number"
                     value={formDepositAmount}
@@ -2059,11 +2030,11 @@ export default function BillingView({
                 <div className="flex justify-between items-center text-xs">
                   <span className="font-bold text-brand-dark font-serif">Total Statement Amount:</span>
                   <span className="font-extrabold text-brand-dark font-mono text-sm">
-                    €{(formRentAmount + (formTenantId !== 'none' && tenants.find(t => t.id === formTenantId)?.hasExtraPerson ? 85 : 0) + Number(formAddonTotal) + Number(formDepositAmount) + Number(formAdminFee) + Number(formVatAmount)).toFixed(2)}
+                    €{(formRentAmount + (formTenantId !== 'none' && tenants.find(t => t.id === formTenantId)?.hasExtraPerson ? 100 : 0) + Number(formAddonTotal) + Number(formDepositAmount) + Number(formAdminFee) + Number(formVatAmount)).toFixed(2)}
                   </span>
                 </div>
                 <p className="text-[11px] text-brand-stone mt-1">
-                  Manual figures entered by staff. No automatic VAT is calculated or applied.
+                  Co-occupant surcharge (€100.00/mo) is added automatically if enabled on the selected resident.
                 </p>
               </div>
 
@@ -2121,7 +2092,7 @@ export default function BillingView({
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="space-y-1.5">
                   <label className="block font-bold text-brand-stone">Monthly Invoice # *</label>
                   <input
@@ -2134,7 +2105,7 @@ export default function BillingView({
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="block font-bold text-brand-stone">Monthly Rental Amount (€) *</label>
+                  <label className="block font-bold text-brand-stone">Gross Amount (€) *</label>
                   <input
                     type="number"
                     step="any"
@@ -2144,6 +2115,18 @@ export default function BillingView({
                     onChange={(e) => setUploadPrice(e.target.value)}
                     className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold font-mono text-brand-dark focus:ring-1 focus:ring-brand-primary focus:outline-none placeholder-brand-stone/55"
                   />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-brand-stone">VAT Rate (%)</label>
+                  <select
+                    value={uploadVatRate}
+                    onChange={(e) => setUploadVatRate(Number(e.target.value))}
+                    className="w-full bg-brand-surface border border-brand-border rounded-lg p-2.5 font-semibold font-mono text-brand-dark focus:ring-1 focus:ring-brand-primary focus:outline-none"
+                  >
+                    <option value={10}>10%</option>
+                    <option value={20}>20%</option>
+                    <option value={0}>0%</option>
+                  </select>
                 </div>
               </div>
 
@@ -2621,7 +2604,12 @@ export default function BillingView({
                         <td className="py-2 px-2 border border-slate-900 text-center font-mono">{previewingInvoice.vatRate ? `${previewingInvoice.vatRate}%` : '—'}</td>
                         <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{(previewingInvoice.vatAmount ?? 0).toFixed(2)}</td>
                         <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
-                        <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{(previewingInvoice.totalAmount ?? 0).toFixed(2)}</td>
+                        <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">
+                          €{(((previewingInvoice.extraPersonSurcharge ?? 0) > 0 || (previewingInvoice.addOnTotal ?? 0) > 0 || (previewingInvoice.adminFee ?? 0) > 0 || (previewingInvoice.depositAmount ?? 0) > 0)
+                            ? ((previewingInvoice.rentAmount ?? previewingInvoice.subtotal ?? 0) + (previewingInvoice.vatAmount ?? 0))
+                            : (previewingInvoice.totalAmount ?? 0)
+                          ).toFixed(2)}
+                        </td>
                       </tr>
 
                       {previewingInvoice.extraPersonSurcharge > 0 && (
@@ -2638,13 +2626,37 @@ export default function BillingView({
 
                       {previewingInvoice.addOnTotal > 0 && (
                         <tr className="text-slate-800">
-                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">3</td>
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">•</td>
                           <td className="py-2 px-3 border border-slate-900 font-medium">Add-on Service Bundle</td>
                           <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{previewingInvoice.addOnTotal.toFixed(2)}</td>
                           <td className="py-2 px-2 border border-slate-900 text-center font-mono">—</td>
                           <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
                           <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
                           <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{previewingInvoice.addOnTotal.toFixed(2)}</td>
+                        </tr>
+                      )}
+
+                      {previewingInvoice.adminFee > 0 && (
+                        <tr className="text-slate-800">
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">•</td>
+                          <td className="py-2 px-3 border border-slate-900 font-medium">One-Time Admin Fee</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{previewingInvoice.adminFee.toFixed(2)}</td>
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">—</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{previewingInvoice.adminFee.toFixed(2)}</td>
+                        </tr>
+                      )}
+
+                      {previewingInvoice.depositAmount > 0 && (
+                        <tr className="text-slate-800">
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">•</td>
+                          <td className="py-2 px-3 border border-slate-900 font-medium">Security Escrow Deposit</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€{previewingInvoice.depositAmount.toFixed(2)}</td>
+                          <td className="py-2 px-2 border border-slate-900 text-center font-mono">—</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono">€0.00</td>
+                          <td className="py-2 px-3 border border-slate-900 text-right font-mono font-bold text-slate-900">€{previewingInvoice.depositAmount.toFixed(2)}</td>
                         </tr>
                       )}
 
@@ -2772,6 +2784,8 @@ export default function BillingView({
         onClose={() => setShowExportModal(false)}
         initialDataset={exportModalDataset}
         invoices={invoices}
+        filteredInvoices={filteredInvoices}
+        filteredDeskLogs={filteredDeskLogs}
         tenants={tenants}
         onAddActivity={onAddActivity}
       />

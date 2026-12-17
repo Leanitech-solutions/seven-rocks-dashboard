@@ -10,7 +10,8 @@ import {
   Shield,
   X,
   ClipboardCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  BookOpen
 } from 'lucide-react';
 import Link from 'next/link';
 import React, { useState, useEffect } from 'react';
@@ -31,7 +32,7 @@ const DEPARTMENT_MAP: Record<string, string> = {
 };
 
 // Items that are always visible to any admin staff member
-const ALWAYS_VISIBLE = new Set(['dashboard']);
+const ALWAYS_VISIBLE = new Set(['dashboard', 'docs']);
 
 interface SidebarProps {
   openTicketsCount: number;
@@ -102,6 +103,7 @@ export default function Sidebar({
     { id: 'documents', label: 'Document Generator', icon: FileSpreadsheet },
     { id: 'admins', label: 'Staff & Admins', icon: Shield },
     { id: 'settings', label: 'Settings & Policies', icon: Settings },
+    { id: 'docs', label: 'Usage Guide & Docs', icon: BookOpen },
   ];
 
   // Filter menu items based on role and department
@@ -110,6 +112,11 @@ export default function Sidebar({
     if (ALWAYS_VISIBLE.has(item.id)) return true;
     // Super admins see everything
     if (userRole === 'super_admin') return true;
+
+    // Restricted Staff tier: Overview, Housekeeping & Maintenance, Add-ons only
+    if (userRole === 'staff') {
+      return item.id === 'housekeeping' || item.id === 'addons';
+    }
 
     const isOperations = userRole === 'operations' || userDepartment.includes('operations');
     const isFinance = userRole === 'finance' || userDepartment.includes('finance') || userDepartment.includes('billing');
@@ -132,18 +139,21 @@ export default function Sidebar({
     // If user has no departments assigned, show nothing restricted
     if (!userDepartment.length) return false;
 
-    // Operational administrative tools visible if admin has assigned departments
-    if (item.id === 'admins' || item.id === 'settings') {
-      return userDepartment.length > 0;
-    }
-
     if (item.id === 'documents') {
       return userDepartment.includes('tenants') || userDepartment.includes('addons') || isFinance;
     }
 
+    if (item.id === 'admins') {
+      return userDepartment.includes('operations') || userDepartment.includes('finance');
+    }
+
+    if (item.id === 'settings') {
+      return userDepartment.includes('operations');
+    }
+
     // Check if this item's department is in the user's assigned departments
     const requiredDept = DEPARTMENT_MAP[item.id];
-    if (!requiredDept) return true;
+    if (!requiredDept) return false;
     return userDepartment.includes(requiredDept);
   });
 

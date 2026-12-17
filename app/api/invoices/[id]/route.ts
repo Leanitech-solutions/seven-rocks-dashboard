@@ -3,6 +3,7 @@ import { db } from '../../../../server/db';
 import { eq, or, and, ilike } from 'drizzle-orm';
 import { invoices, tenants, activityLogs } from '../../../../server/schema';
 import { BILLING_ROLES, getTenantForSession, requireAuth, requireRoles } from '../../../../lib/apiAuth';
+import { getDefaultMonthlyRentForPropertyType, resolveInvoiceDisplayNumber } from '../../../../lib/formatId';
 import { getBaoRetentionStatus } from '../../../../lib/baoRetention';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -56,6 +57,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
           and(
             eq(invoices.tenantId, currentTenant.id),
             or(
+              eq(invoices.invoiceNumber, rawId),
               ilike(invoices.notes, `%${rawId}%`),
               ilike(invoices.description, `%${rawId}%`)
             )
@@ -72,6 +74,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       if (!targetInvoice) {
         const found = await db.select().from(invoices).where(
           or(
+            eq(invoices.invoiceNumber, rawId),
             ilike(invoices.notes, `%${rawId}%`),
             ilike(invoices.description, `%${rawId}%`)
           )
@@ -98,11 +101,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       }
 
       if (targetTenant) {
-        const rent = Number(targetTenant.rentAmount) || 1200;
+        const rent = Number(targetTenant.rentAmount) || getDefaultMonthlyRentForPropertyType(targetTenant.propertyType);
         const vat = Math.round(rent * 0.10 * 100) / 100;
         const total = rent + vat;
 
         const inserted = await db.insert(invoices).values({
+          invoiceNumber: !UUID_REGEX.test(rawId) ? rawId : null,
           tenantId: targetTenant.id,
           amount: String(currentTenant ? total : (data.amount ?? total)),
           status: currentTenant ? 'Desk Payment Requested' : (data.status || 'Desk Payment Requested'),
@@ -138,17 +142,26 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       updatedAt: new Date(),
     };
     if (data.status !== undefined) updatePayload.status = currentTenant ? 'Desk Payment Requested' : data.status;
-    if (data.paymentMethod !== undefined) updatePayload.paymentMethod = data.paymentMethod;
-    if (data.paymentDate !== undefined && !currentTenant) updatePayload.paymentDate = data.paymentDate;
-    if (data.paymentChannel !== undefined) updatePayload.paymentChannel = currentTenant ? 'Desk' : data.paymentChannel;
-    if (data.notes !== undefined) {
-      const existingNotes = targetInvoice.notes || '';
-      const invNoMatch = existingNotes.match(/Invoice\s*(?:No\.?|#)?\s*:?\s*([A-Za-z0-9-]+)/i);
-      if (invNoMatch && !data.notes.includes(invNoMatch[0])) {
-        updatePayload.notes = `${invNoMatch[0]} | ${data.notes}`;
-      } else {
-        updatePayload.notes = data.notes;
-      }
+    if (data.status === 'Pending' && !currentTenant) {
+      updatePayload.paymentDate = null;
+      updatePayload.paymentMethod = null;
+      updatePayload.paymentChannel = null;
+    } else {
+      if (data.paymentMethod !== undefined) updatePayload.paymentMethod = data.paymentMethod;
+      if (data.paymentDate !== undefined && !currentTenant) updatePayload.paymentDate = data.paymentDate;
+      if (data.paymentChannel !== undefined) updatePayload.paymentChannel = currentTenant ? 'Desk' : data.paymentChannel;
+    }
+    if (data.notes !== undefined && String(data.notes).trim()) {
+      const incomingNote = String(data.notes).trim();
+      const existingSegments = (targetInvoice.notes || '')
+        .split('|')
+        .map((s: string) => s.trim())
+        .filter((s: string) =>
+          s &&
+          /^(?:Invoice No|Resident|Tenant|Guest|Room|Suite|Unit|Building|Facility|Sent to Tenant):/i.test(s)
+        );
+      const preservedPrefix = existingSegments.filter((seg: string) => !incomingNote.includes(seg)).join(' | ');
+      updatePayload.notes = preservedPrefix ? `${preservedPrefix} | ${incomingNote}` : incomingNote;
     }
     if (data.amount !== undefined && !currentTenant) updatePayload.amount = String(data.amount);
 
@@ -158,7 +171,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     }
 
     const updated = res[0];
-    const invoiceLabel = rawId || updated.id.slice(0, 8);
+    const invoiceLabel = resolveInvoiceDisplayNumber(updated);
 
     // 4. Activity logging
     try {
@@ -180,7 +193,14 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
           type: 'billing',
           user: sessionUser.email || 'Front Desk Staff',
           action: 'Invoice Confirmed Paid',
-          details: `Invoice #${invoiceLabel} (€${updated.amount}) for ${residentName} verified and confirmed as PAID via ${data.paymentMethod || 'Desk Terminal'}.`,
+          details: `Invoice #${invoiceLabel} (€${updated.amount}) for ${residentName} verified and confirmed as PAID via ${data.paymentMethod || 'Desk Terminal'} (${data.paymentChannel || 'Desk'}).`,
+        });
+      } else if (data.status === 'Pending' && targetInvoice.status !== 'Pending') {
+        await db.insert(activityLogs).values({
+          type: 'billing',
+          user: sessionUser.email || 'Billing Staff',
+          action: 'Invoice Reverted to Pending',
+          details: `Invoice #${invoiceLabel} (€${updated.amount}) for ${residentName} reverted from ${targetInvoice.status} to Pending by ${sessionUser.email}.`,
         });
       }
 
